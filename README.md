@@ -284,7 +284,8 @@ docker exec ib2_simulator_rcjp2026 bash -c "source /opt/ros/noetic/setup.bash; s
 | ファイル | 役割 |
 |---|---|
 | `scripts/start.sh` | Docker とコンテナの起動、terminator の窓の作成、各プロセスの起動の確認、シミュレーションの再生 |
-| `scripts/pane.sh` | 各ペインの中身。前のプロセスを待ってから、コンテナの中でコマンドを実行する |
+| `scripts/pane.sh` | 各ペインで動かすプロセス。前のプロセスを待ってから、コンテナの中でコマンドを実行する |
+| `scripts/pane.bashrc` | 各ペインのシェルの設定。起動コマンドを履歴に入れてから実行し、↑ キーで再起動できるようにする |
 | `scripts/raise_terminator.py` | terminator の窓を前面に出す。あとから開く Gazebo のウィンドウの背面に隠れるため |
 | `scripts/stop.sh` | ユーザーコンテナ `ib2_user` も含めて止める |
 
@@ -296,7 +297,7 @@ docker exec ib2_simulator_rcjp2026 bash -c "source /opt/ros/noetic/setup.bash; s
 
 ### 使い方
 
-4つのファイルを `scripts/` フォルダに置き、その1つ上のフォルダで、実行権限を付けてから実行します。リポジトリが `~/int-ball2_simulator/rcjp_space_2026` 以外にあるときは、`RCJP_REPO` で場所を指定します。
+5つのファイルを `scripts/` フォルダに置き、その1つ上のフォルダで、実行権限を付けてから実行します。リポジトリが `~/int-ball2_simulator/rcjp_space_2026` 以外にあるときは、`RCJP_REPO` で場所を指定します。
 
 ```bash
 chmod +x scripts/*.sh scripts/raise_terminator.py && ./scripts/start.sh
@@ -309,6 +310,31 @@ TEAM=test TRIAL=1 STAGE=2 ./scripts/start.sh
 ```
 
 最後に「完了: ここまでが『サンプルを動かす手前』」と出れば成功です。途中で止まったときは、`NG:` で始まる行に理由が出ます。すでに起動しているときは、足りないものだけを起動し、窓は開きません。
+
+#### 止めたペインを再起動する
+
+`Ctrl+C` などでプロセスが止まると、そのペインはホストのシェルに戻ります。↑ キーを押すと起動コマンドが出るので、Enter で再起動します。`start.sh` をやり直す必要はありません。
+
+```text
+[score] 終了しました。再起動: ↑ キーで起動コマンドを出して Enter
+$ TEAM=test TRIAL=1 STAGE=1 /（スクリプトの場所）/scripts/pane.sh score    ← ↑ で出る
+```
+
+ほかのプロセスが依存しているものを止めたときは、依存する側も止めてから再起動します。
+
+| 止めたもの | 一緒に止めるもの | 理由 |
+|---|---|---|
+| 採点 | なし | ほかのプロセスは採点に依存しない |
+| シミュレータ | 採点 | 採点プログラムが配置した宇宙飛行士や物体が、Gazebo と一緒に消えるため |
+| GSE | シミュレータ、採点 | ROS マスターも一緒に止まるため |
+
+- 先に該当するペインをすべて `Ctrl+C` で止め、それから各ペインで ↑ と Enter を押します。前のプロセスを待ってから起動するので、押す順番は自由です。
+- 採点プログラムがそろうと、シミュレーションは自動で再生されます。Gazebo を自分で一時停止していたときも、採点を再起動すると再生に戻ります。
+- 採点は、↑ で出したコマンドの `STAGE` などを書き換えてから Enter を押すと、設定を変えて再起動できます。
+- 作業用のペインは、`Ctrl+C` ではコンテナ内のシェルが続きます。`exit` で抜けたあとは、同じように ↑ で入り直せます。
+- 止まるまで20秒ほどかかることがあります。「終了しました」と出るまで待ちます。
+
+#### すべて止める
 
 止めるときは次を実行します。terminator の窓は残るので、自分で閉じます。
 
@@ -337,7 +363,9 @@ GSE='source /home/nvidia/IB2/Int-Ball2_platform_gse/devel/setup.bash'
 
 die() { echo "NG: $*" >&2; exit 1; }
 rosexec() { docker exec "$C" bash -c "$SRC; $SIM; $*"; }
-node_up() { rosexec "rosnode list | grep -qx $1" >/dev/null 2>&1; }
+# 強制終了したノードは名前だけがマスターに残るので、一覧にあっても接続を拒否されるものは止まっているとみなす
+node_check() { echo "rosnode list | grep -qx $1 && ! rosnode ping -c 1 $1 2>&1 | grep -q 'connection refused'"; }
+node_up() { rosexec "$(node_check "$1")" >/dev/null 2>&1; }
 wait_for() { # 説明 コマンド 秒数
   local i; for ((i = 0; i < $3; i++)); do
     if rosexec "$2" >/dev/null 2>&1; then echo "OK: $1"; return 0; fi
@@ -372,7 +400,8 @@ if node_up /gazebo && node_up /score_manager_node; then
   echo "起動済み: 窓は開かない"
 else
   CONF="${XDG_RUNTIME_DIR:-/tmp}/rcjp-terminator.conf"
-  P="$(cd "$(dirname "$0")" && pwd)/pane.sh"
+  # 各ペインはホストの bash。起動コマンドが履歴に残るので、止まったあとは「↑ → Enter」で再起動できる
+  P="TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE bash --rcfile $(cd "$(dirname "$0")" && pwd)/pane.bashrc"
   cat > "$CONF" <<CFG
 [global_config]
 [keybindings]
@@ -395,7 +424,7 @@ else
       parent = hp
       order = 0
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P work
+      command = env PANE_ROLE=work $P
     [[[right]]]
       type = VPaned
       parent = hp
@@ -406,7 +435,7 @@ else
       parent = right
       order = 0
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P gse
+      command = env PANE_ROLE=gse $P
     [[[right2]]]
       type = VPaned
       parent = right
@@ -417,21 +446,21 @@ else
       parent = right2
       order = 0
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P sim
+      command = env PANE_ROLE=sim $P
     [[[t_score]]]
       type = Terminal
       parent = right2
       order = 1
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P score
+      command = env PANE_ROLE=score $P
 [plugins]
 CFG
   setsid terminator -u -g "$CONF" -l rcjp >/dev/null 2>&1 &
 fi
-wait_for "GSE" "rosnode list | grep -qx /platform_gui" 60
-wait_for "Gazebo" "rosnode list | grep -qx /gazebo" 120
-wait_for "RViz" "rosnode list | grep -qx /rviz" 120
-wait_for "platform_manager" "rosnode list | grep -qx /platform_manager" 120
+wait_for "GSE" "$(node_check /platform_gui)" 60
+wait_for "Gazebo" "$(node_check /gazebo)" 120
+wait_for "RViz" "$(node_check /rviz)" 120
+wait_for "platform_manager" "$(node_check /platform_manager)" 120
 wait_for "採点プログラム（/competition_start）" "rosservice list | grep -q '^/competition_start\$'" 120
 
 wait_for "Gazebo のサービス" "rosservice list | grep -q '^/gazebo/unpause_physics\$'" 120
@@ -448,8 +477,8 @@ echo "完了: ここまでが『サンプルを動かす手前』。GSE・シミ
 
 ```bash
 #!/bin/bash
-# terminator の各ペインの中身。使い方: pane.sh gse|sim|score|work
-# 前のプロセスが立ち上がるまで待ってから、コンテナ内で直接実行する。
+# terminator の各ペインで動かすプロセス。使い方: [TEAM=.. TRIAL=.. STAGE=..] pane.sh gse|sim|score|work
+# 前のプロセスが立ち上がるまで待ってから、コンテナ内で直接実行する。止まったあとにもう一度実行すれば再起動になる。
 C=ib2_simulator_rcjp2026
 TEAM="${TEAM:-test}"; TRIAL="${TRIAL:-1}"; STAGE="${STAGE:-1}"
 SRC='source /opt/ros/noetic/setup.bash'
@@ -458,33 +487,92 @@ GSE='source /home/nvidia/IB2/Int-Ball2_platform_gse/devel/setup.bash'
 role="${1:?role}"
 
 ros() { docker exec "$C" bash -c "$SRC; $SIM; $*" >/dev/null 2>&1; }
-node_up() { ros "rosnode list | grep -qx $1"; }
-wait_node() { local i; for ((i = 0; i < ${2:-180}; i++)); do node_up "$1" && return 0; sleep 1; done; echo "待っても $1 が出ない"; return 1; }
+# 強制終了したノードは名前だけがマスターに残るので、一覧にあっても接続を拒否されるものは止まっているとみなす
+node_up() { ros "rosnode list | grep -qx $1 && ! rosnode ping -c 1 $1 2>&1 | grep -q 'connection refused'"; }
+wait_node() {
+  local i; node_up "$1" && return 0
+  echo "$1 が立ち上がるのを待っています（Ctrl+C で中止）"
+  for ((i = 0; i < ${2:-180}; i++)); do node_up "$1" && return 0; sleep 1; done
+  echo "待っても $1 が出ない"; return 1
+}
 run() { docker exec -it "$C" bash -c "$1"; }
 title() { printf '\033]0;%s\007' "$1"; }
+skip() { trap - EXIT; echo "$1 は起動済み"; exit 0; }
+# Gazebo は一時停止の状態で起動するので、採点プログラムがそろったら再生する（再起動のときは start.sh が動いていないため）
+unpause_when_ready() {
+  local i; wait_node /score_manager_node 180 || return
+  for ((i = 0; i < 120; i++)); do ros "rosservice list | grep -qx /competition_start" && break; sleep 1; done
+  ros "rosservice call /gazebo/unpause_physics"
+}
+hint() {
+  echo; echo "[$role] 終了しました。再起動: ↑ キーで起動コマンドを出して Enter"
+  case "$role" in
+    gse) echo "ROS マスターも止まったので、シミュレータと採点も Ctrl+C で止めてから、3つとも再起動する" ;;
+    sim) echo "採点も Ctrl+C で止めてから、両方とも再起動する（採点がそろうとシミュレーションが再生される）" ;;
+  esac
+}
 
-until docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null | grep -q true; do sleep 1; done
+case "$role" in gse|sim|score|work) ;; *) echo "不明な role: $role"; exit 1 ;; esac
+trap hint EXIT
+trap 'exit 130' INT  # 待っている間の Ctrl+C
+
+if ! docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null | grep -q true; then
+  echo "コンテナ $C が動くのを待っています（止めたあとなら start.sh を実行する。Ctrl+C で中止）"
+  until docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null | grep -q true; do sleep 1; done
+fi
 
 case "$role" in
   gse)
     title "GSE"
-    if node_up /platform_gui; then echo "GSE は起動済み"; else run "$SRC; $GSE; roslaunch platform_gui bringup.launch"; fi ;;
+    node_up /platform_gui && skip "GSE"
+    run "$SRC; $GSE; roslaunch platform_gui bringup.launch" ;;
   sim)
     title "シミュレータ"
-    wait_node /platform_gui 120 || exec bash
-    if node_up /gazebo; then echo "シミュレータは起動済み"; else run "$SRC; $SIM; rosrun platform_sim_tools simulator_bringup.sh"; fi ;;
+    wait_node /platform_gui 120 || exit 1
+    node_up /gazebo && skip "シミュレータ"
+    run "$SRC; $SIM; rosrun platform_sim_tools simulator_bringup.sh" ;;
   score)
     title "採点"
-    wait_node /gazebo 180 && wait_node /rviz 180 && wait_node /platform_manager 180 || exec bash
-    if node_up /score_manager_node; then echo "採点は起動済み"; else run "$SRC; $SIM; roslaunch score_manager score_manager.launch team:=$TEAM trial:=$TRIAL stage:=$STAGE"; fi ;;
+    wait_node /gazebo 180 && wait_node /rviz 180 && wait_node /platform_manager 180 || exit 1
+    node_up /score_manager_node && skip "採点"
+    unpause_when_ready </dev/null >/dev/null 2>&1 & waiter=$!
+    run "$SRC; $SIM; roslaunch score_manager score_manager.launch team:=$TEAM trial:=$TRIAL stage:=$STAGE"
+    kill "$waiter" 2>/dev/null ;;
   work)
     title "作業（コンテナ内）"
     echo "ROS 読み込み済みのコンテナ内シェル。サンプルの起動や rostopic などはここで行う"
     run "$SRC; $SIM; exec bash" ;;
-  *) echo "不明な role: $role"; exit 1 ;;
 esac
-echo; echo "[$role] 終了しました。ここからはホストのシェル"
-exec bash
+```
+
+</details>
+
+<details>
+<summary>scripts/pane.bashrc</summary>
+
+```bash
+# terminator の各ペインで動くシェルの設定（start.sh が bash --rcfile で読み込む）。
+# 起動コマンドを履歴に入れてから実行するので、Ctrl+C などで止まったあとは「↑ → Enter」で再起動できる。
+# 環境変数: PANE_ROLE（gse|sim|score|work）, TEAM, TRIAL, STAGE
+[ -f ~/.bashrc ] && . ~/.bashrc
+
+printf -v PANE_CMD '%q %q' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pane.sh" "$PANE_ROLE"
+# 採点は、↑ で呼び出してから STAGE などを書き換えられるように、設定もコマンドに含める
+[ "$PANE_ROLE" = score ] && printf -v PANE_CMD 'TEAM=%q TRIAL=%q STAGE=%q %s' "${TEAM:-test}" "${TRIAL:-1}" "${STAGE:-1}" "$PANE_CMD"
+unset PANE_ROLE TEAM TRIAL STAGE
+
+# 履歴ファイルはこの設定のあとに読み込まれる。↑ の1回目に起動コマンドを出すため、最初のプロンプトの直前に履歴へ入れる
+PANE_PROMPT_COMMAND=("${PROMPT_COMMAND[@]}")
+PROMPT_COMMAND=pane_first_run
+pane_first_run() {
+  local cmd="$PANE_CMD"
+  PROMPT_COMMAND=("${PANE_PROMPT_COMMAND[@]}")
+  unset PANE_CMD PANE_PROMPT_COMMAND
+  unset -f pane_first_run
+  history -s -- "$cmd"
+  echo "\$ $cmd"
+  eval "$cmd"
+}
 ```
 
 </details>

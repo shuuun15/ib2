@@ -13,7 +13,9 @@ GSE='source /home/nvidia/IB2/Int-Ball2_platform_gse/devel/setup.bash'
 
 die() { echo "NG: $*" >&2; exit 1; }
 rosexec() { docker exec "$C" bash -c "$SRC; $SIM; $*"; }
-node_up() { rosexec "rosnode list | grep -qx $1" >/dev/null 2>&1; }
+# 強制終了したノードは名前だけがマスターに残るので、一覧にあっても接続を拒否されるものは止まっているとみなす
+node_check() { echo "rosnode list | grep -qx $1 && ! rosnode ping -c 1 $1 2>&1 | grep -q 'connection refused'"; }
+node_up() { rosexec "$(node_check "$1")" >/dev/null 2>&1; }
 wait_for() { # 説明 コマンド 秒数
   local i; for ((i = 0; i < $3; i++)); do
     if rosexec "$2" >/dev/null 2>&1; then echo "OK: $1"; return 0; fi
@@ -48,7 +50,8 @@ if node_up /gazebo && node_up /score_manager_node; then
   echo "起動済み: 窓は開かない"
 else
   CONF="${XDG_RUNTIME_DIR:-/tmp}/rcjp-terminator.conf"
-  P="$(cd "$(dirname "$0")" && pwd)/pane.sh"
+  # 各ペインはホストの bash。起動コマンドが履歴に残るので、止まったあとは「↑ → Enter」で再起動できる
+  P="TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE bash --rcfile $(cd "$(dirname "$0")" && pwd)/pane.bashrc"
   cat > "$CONF" <<CFG
 [global_config]
 [keybindings]
@@ -71,7 +74,7 @@ else
       parent = hp
       order = 0
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P work
+      command = env PANE_ROLE=work $P
     [[[right]]]
       type = VPaned
       parent = hp
@@ -82,7 +85,7 @@ else
       parent = right
       order = 0
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P gse
+      command = env PANE_ROLE=gse $P
     [[[right2]]]
       type = VPaned
       parent = right
@@ -93,21 +96,21 @@ else
       parent = right2
       order = 0
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P sim
+      command = env PANE_ROLE=sim $P
     [[[t_score]]]
       type = Terminal
       parent = right2
       order = 1
       profile = default
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P score
+      command = env PANE_ROLE=score $P
 [plugins]
 CFG
   setsid terminator -u -g "$CONF" -l rcjp >/dev/null 2>&1 &
 fi
-wait_for "GSE" "rosnode list | grep -qx /platform_gui" 60
-wait_for "Gazebo" "rosnode list | grep -qx /gazebo" 120
-wait_for "RViz" "rosnode list | grep -qx /rviz" 120
-wait_for "platform_manager" "rosnode list | grep -qx /platform_manager" 120
+wait_for "GSE" "$(node_check /platform_gui)" 60
+wait_for "Gazebo" "$(node_check /gazebo)" 120
+wait_for "RViz" "$(node_check /rviz)" 120
+wait_for "platform_manager" "$(node_check /platform_manager)" 120
 wait_for "採点プログラム（/competition_start）" "rosservice list | grep -q '^/competition_start\$'" 120
 
 wait_for "Gazebo のサービス" "rosservice list | grep -q '^/gazebo/unpause_physics\$'" 120
