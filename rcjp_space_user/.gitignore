@@ -1,0 +1,5 @@
+# catkin_make が作る、コンテナ内を指すリンク
+src/CMakeLists.txt
+__pycache__/
+# YOLO11n から学習したモデル（AGPL-3.0）。公開リポジトリには入れないので、ビルドの前にここへ置く
+src/rcjp_mission/data/*.onnx

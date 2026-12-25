@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>rcjp_mission</name>
+  <version>0.1.0</version>
+  <description>RoboCup@Space の競技プログラム</description>
+  <maintainer email="todo@example.com">shuuun15</maintainer>
+  <license>TODO</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <exec_depend>actionlib</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>ib2_msgs</exec_depend>
+  <exec_depend>platform_msgs</exec_depend>
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>score_manager</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <!-- numpy、scipy、opencv、onnxruntime は版をそろえるため、docker/Dockerfile で入れる -->
+</package>

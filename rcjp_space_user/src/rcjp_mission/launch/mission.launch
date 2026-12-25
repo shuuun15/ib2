@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<launch>
+  <node name="rcjp_mission" pkg="rcjp_mission" type="mission_node.py" output="screen" />
+  <!-- 本体が落ちたときに機体を止める見張り。本体とは別のプログラムとして動かす -->
+  <node name="rcjp_guard" pkg="rcjp_mission" type="guard_node.py" output="screen" respawn="true" />
+</launch>

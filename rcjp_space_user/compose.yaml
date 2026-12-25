@@ -1,0 +1,44 @@
+name: rcjp_space_user
+
+services:
+  # 開発用。src/ をホストと共有するので、コードを変えてもイメージの作り直しは要らない
+  develop:
+    image: ib2_user_dev:latest
+    container_name: ib2_user_dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: develop
+      args:
+        DEV_UID: ${DEV_UID:-1000}
+        DEV_GID: ${DEV_GID:-1000}
+    network_mode: host
+    init: true
+    command: sleep infinity
+    environment:
+      ROS_MASTER_URI: http://172.17.0.1:11311
+      ROS_IP: 172.17.0.1
+    volumes:
+      - ./src:/catkin_ws/src
+      - dev_build:/catkin_ws/build
+      - dev_devel:/catkin_ws/devel
+
+  # 提出用。普段は GSE（platform_manager）が起動するので、ここでは主にビルドに使う
+  competition:
+    image: ib2_team:${TEAM_NO:-01}
+    profiles: [competition]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: competition
+      args:
+        USER_PACKAGE: ${USER_PACKAGE:-sample_tests}
+        USER_LAUNCH: ${USER_LAUNCH:-simple_test.launch}
+    # platform_manager と同じ条件（既定の bridge と、この ROS_MASTER_URI）
+    network_mode: bridge
+    environment:
+      ROS_MASTER_URI: http://172.17.0.1:11311
+
+volumes:
+  dev_build:
+  dev_devel:

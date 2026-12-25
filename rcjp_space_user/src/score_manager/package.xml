@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>score_manager</name>
+  <version>0.0.0</version>
+  <description>自動採点プログラムのサービス /report_capture の型だけを入れたもの。元は RoboCupAtSpaceJP/rcjp_space_2026 の score_manager</description>
+  <maintainer email="todo@example.com">shuuun15</maintainer>
+  <license>TODO</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+  <build_depend>message_generation</build_depend>
+  <exec_depend>message_runtime</exec_depend>
+</package>
