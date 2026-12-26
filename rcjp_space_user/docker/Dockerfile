@@ -38,8 +38,8 @@ WORKDIR /catkin_ws
 
 # 提出用。ソースをイメージに入れてビルドする
 FROM base AS competition
-ARG USER_PACKAGE=sample_tests
-ARG USER_LAUNCH=simple_test.launch
+ARG USER_PACKAGE=rcjp_mission
+ARG USER_LAUNCH=mission.launch
 ENV USER_PACKAGE=$USER_PACKAGE USER_LAUNCH=$USER_LAUNCH
 COPY src /catkin_ws/src
 RUN cd /catkin_ws && bash -c "source /opt/ros/noetic/setup.bash && catkin_make"

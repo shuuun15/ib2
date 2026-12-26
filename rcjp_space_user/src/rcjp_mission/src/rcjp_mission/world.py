@@ -1,15 +1,133 @@
-"""飛びながら作る3Dの地図。物がある所と、何もないと確かめた所を覚える。ROS に依存しない。座標は iss_body。
-
-船内を 7 cm の升目に分ける。升目は y, x, z の順に並べる（機体の前後だけを切り出して計算するため）。
-"""
+"""飛びながら作る船内の地図と、見つけた宇宙飛行士。ROS に依存しない。座標は iss_body。"""
 import os
 
 import numpy as np
 from scipy import ndimage
+from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
-from rcjp_mission.persons import Persons
-from rcjp_mission.stereo import DEPTH_FACTOR, GRID, SPREAD
+from rcjp_mission.camera import DEPTH_FACTOR, GRID, SPREAD
+from rcjp_mission.control import carried
+
+# ===== 宇宙飛行士を追いかける =====
+# 宇宙飛行士はルールの上では動かないが、シミュレータではきぼうが動くので船内を流れ、2人目は自分でもゆっくり動く。
+# 枠の番号からはどちらの人かわからないので、前に見た位置と近いものを同じ人とみなす。
+#
+# すぐそばの人は、腕や足だけが画面の端に写る。そこから求めた中心は 1 m 近くずれるので、全身が写ったことのある人には使わない。
+
+LIMIT = 2                     # 宇宙飛行士は多くても2人
+SAME_PERSON = 0.8             # 前に見た人と同じとみなす距離 [m]
+EXTRA_BOX = 0.6               # これより近い2つ目の枠は、同じ人の体の一部とみなす [m]
+LIMB = 1.5                    # 端で切れて写った手足から求めた「中心」が、本当の中心から離れうる距離 [m]
+MEASURE = 0.10                # 測った中心の誤差 [m]
+DRIFT = 0.005                 # きぼうの動き（carry で動かす分）のほかに、その人が動く速さの幅 [m/s]。2人目で毎秒 7 mm
+DRIFT_CHANGE = 0.0008         # その速さの変わりやすさ [m/s2]
+MAX_DRIFT, FORGET = 0.01, 20.0      # 予測に使う速さの上限 [m/s]、見えなくなってから予測を頭打ちにする時間 [s]
+
+_r = np.random.default_rng(0).normal(size=(80, 3))
+_BALL = 0.22 * _r / np.linalg.norm(_r, axis=1)[:, None] * np.random.default_rng(1).random((80, 1)) ** (1 / 3)
+
+
+class _Person:
+    def __init__(self, x, now, whole):
+        self.x, self.v, self.cov = x.copy(), np.zeros(3), np.diag([MEASURE ** 2, DRIFT ** 2])
+        self.time = self.seen = now                          # 位置を測った時刻と、体のどこかが写った時刻
+        self.whole = whole                                   # 全身が写ったときの値か。手足だけから求めた値なら False
+
+    def measure(self, x, now):
+        dt = max(now - self.time, 0.0)
+        f = np.array([[1, dt], [0, 1.0]])
+        cov = f @ self.cov @ f.T + DRIFT_CHANGE ** 2 * np.array([[dt ** 4 / 4, dt ** 3 / 2], [dt ** 3 / 2, dt ** 2]])
+        gain = cov[:, 0] / (cov[0, 0] + MEASURE ** 2)
+        error = x - (self.x + self.v * dt)
+        self.x, self.v = self.x + self.v * dt + gain[0] * error, self.v + gain[1] * error
+        self.cov, self.time, self.seen = cov - np.outer(gain, cov[0]), now, now
+
+    def at(self, t):
+        dt = max(t - self.time, 0.0)
+        slow = min(1.0, MAX_DRIFT / max(np.linalg.norm(self.v), 1e-9))
+        return self.x + self.v * slow * FORGET * (1 - np.exp(-dt / FORGET))
+
+
+class Persons:
+    def __init__(self, wall_distance):
+        self._wall_distance = wall_distance
+        self._people = {}
+
+    def centers(self, t):
+        """番号 → 時刻 t での中心"""
+        return {j: b.at(t) for j, b in self._people.items()}
+
+    def carry(self, then, now):
+        """きぼうの姿勢が then から now に変わった分だけ、見えていない人も船内で動かす"""
+        for b in self._people.values():
+            b.x = carried(b.x, then, now)
+
+    def update(self, view):
+        now, used, new = view.stamp, {}, []                  # used: この画面の枠と結びついた人の番号 → 枠から求めた中心
+        for j in [j for j, b in self._people.items() if self._gone(view, b.at(now))]:
+            del self._people[j]
+        for found, whole in ((view.people, True), (view.parts, False)):       # 全身が写った枠を先に結びつける
+            for x, j in self._match(found, whole, used, now):
+                if j is None:
+                    new.append((x, whole))
+                    continue
+                used[j], b = x, self._people[j]
+                if whole and not b.whole:                    # 手足から求めた値は捨てる
+                    self._people[j] = _Person(x, now, True)
+                elif b.whole and not whole:                  # 手足からは、まだそこにいることだけがわかる
+                    b.seen = now
+                else:
+                    b.measure(x, now)
+        q = (view.origin + view.rays * view.z[..., None])[np.isfinite(view.z) & (view.z < 2.8)]
+        q = q[self._wall_distance(q) > 0.14] if len(q) else q
+        for x, whole in new:
+            self._add(x, whole, now, used, q)
+
+    def _match(self, found, whole, used, now):
+        """枠から求めた中心と、いちばん合う人の番号（知らない人なら None）の組。1つの画面では、1人に枠を1つだけ結びつける"""
+        free, out = [j for j in self._people if j not in used], [None] * len(found)
+        if len(found) and free:
+            far = np.array([SAME_PERSON if whole and self._people[j].whole else LIMB for j in free])
+            d = np.array([[np.linalg.norm(c - self._people[j].at(now)) for j in free] for c in found])
+            for i, k in zip(*linear_sum_assignment(np.minimum(d, far))):
+                if d[i, k] < far[k]:
+                    out[i] = free[k]
+        return zip(found, out)
+
+    def _add(self, x, whole, now, used, points):
+        """だれとも結びつかなかった枠を、新しい人として覚える"""
+        near = [b.at(now) for b in self._people.values()] + list(used.values())
+        if near and min(np.linalg.norm(x - c) for c in near) < EXTRA_BOX:
+            return
+        if len(points) == 0 or (np.linalg.norm(points - x, axis=1) < 0.6).sum() < 40:
+            return                                           # そばに物の点がない。見間違い
+        if len(self._people) >= LIMIT:                       # 8 秒以上見ていない人がいれば入れかえる
+            old = [j for j, b in self._people.items() if j not in used and now - b.seen > 8.0]
+            if not old:
+                return
+            del self._people[old[0]]
+        j = min(set(range(9)) - set(self._people))
+        self._people[j], used[j] = _Person(x, now, whole), x
+
+    @staticmethod
+    def _gone(view, center):
+        """いるはずの場所の向こうまで見通せたか"""
+        r = _BALL + center - view.origin
+        dz, dl, du = r @ view.front, r @ view.left, r @ view.up
+        inside = (dz > 0.3) & (dz < 2.2) & (abs(dl) < 0.78 * dz) & (abs(du) < 0.78 * dz)
+        if inside.mean() <= 0.4:
+            return False
+        dz, dl, du = dz[inside], dl[inside], du[inside]
+        j, i = (np.round((v / dz + SPREAD) / (2 * SPREAD) * (GRID - 1)).astype(int) for v in (dl, du))
+        ok = (j >= 1) & (j <= GRID - 2) & (i >= 1) & (i <= GRID - 2)
+        i, j = np.clip(i, 1, GRID - 2), np.clip(j, 1, GRID - 2)
+        z = np.nan_to_num(view.z, nan=0.0)
+        return (ok & (np.minimum(z[i - 1, j - 1], z[i + 1, j + 1]) > dz + 0.20)).mean() > 0.8
+
+
+# ===== 3D の地図 =====
+# 船内を 7 cm の升目に分ける。升目は y, x, z の順に並べる（機体の前後だけを切り出して計算するため）。
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data")
 RADIUS = 0.10                                                # 機体の半径 [m]
@@ -32,6 +150,7 @@ REACH = 1.25                  # 宇宙飛行士の中心から手足の先まで
 FRESH = 6.0                   # 人のまわりで「何もない」を信じる時間 [s]
 OWN_BALL = 0.24               # 機体のまわりで、カメラに写らなくても空いているとみなす半径 [m]
 UNSEEN_KEEP = 0.12            # まだ見ていない所から離す距離 [m]
+DOCK_SIDE = -4.0              # これよりドック側には、人も物も来ない。遠い壁の手前に測り違いの点が浮くので、物とみなさない
 BACK, AHEAD = 0.8, 3.4        # 経路の計算に使う範囲。機体の後ろと前 [m]
 
 
@@ -53,17 +172,28 @@ class SpaceMap:
         self.people = Persons(wall_distance)
         self.now = now
         self.points, self.owner, self.hits = np.zeros((0, 3)), np.zeros(0, int), np.zeros(0)      # 物の点、だれの体か、見えた回数
+        self._station = None                                 # 物の点と宇宙飛行士の位置が、いつのきぼうの姿勢に合わせてあるか
         self.offset = np.zeros(3)                            # 見えた物の位置のずれ（壁の見え方から求める）
         self.noise = 0.25                                    # 2眼の誤差 [画素]
         self.trust, self.keep = 1.0, 1.0                     # 「見えた」を信じる時間と、見ていない所から離す距離の倍率
         open_ends = (CELLS[:, 1] > -4.3) | (CELLS[:, 1] < -8.85)      # 人が入らない両端は、初めから空いているとみなす
         self.known = np.where(open_ends | (np.linalg.norm(CELLS - p, axis=1) < 0.36), 1e9, -1e9)      # 何もないと最後に確かめた時刻
 
+    def again(self, p, now):
+        """帰りに使う新しい地図。見えた物だけを引きつぐ。帰りの始めは、撮った物が機体の真横にあって写らないため。
+        人は自分でも動くので、見直す"""
+        out, k = SpaceMap(p, now), self.owner < 0
+        out.points, out.owner, out.hits, out._station = self.points[k], self.owner[k], self.hits[k], self._station
+        return out
+
     # --- 見えたものを入れる ---
 
-    def add(self, view, now, p):
-        """view: 2眼で見えたもの、now: 今の時刻、p: 今の機体の位置"""
+    def add(self, view, now, p, station):
+        """view: 2眼で見えたもの、now: 今の時刻、p: 今の機体の位置、station: 宇宙空間でのきぼうの姿勢（Robot.station）"""
         self.now = now
+        self.points = carried(self.points, self._station, station)        # 見えていないあいだも、物と人は船内を流れる
+        self.people.carry(self._station, station)
+        self._station = station
         self.known[(np.linalg.norm(CELLS - p, axis=1) < OWN_BALL) & (self.known < 1e8)] = now
         ok = np.isfinite(view.z)
         near = ok & (view.z < min(3.0, np.sqrt(0.12 * DEPTH_FACTOR / self.noise)))      # 誤差が 12 cm に収まる距離まで使う
@@ -78,7 +208,7 @@ class SpaceMap:
         origin = view.origin - self.offset
         self._track(view)
         self._clear(view, origin, now)
-        thing = (d > 0.05 + 3 * self._error(z) * slant) & INSIDE[c]
+        thing = (d > 0.05 + 3 * self._error(z) * slant) & INSIDE[c] & (q[:, 1] < DOCK_SIDE)
         self._store(q[thing], now)
 
     def _error(self, z):
