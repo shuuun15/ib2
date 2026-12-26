@@ -32,8 +32,8 @@ services:
       dockerfile: docker/Dockerfile
       target: competition
       args:
-        USER_PACKAGE: ${USER_PACKAGE:-sample_tests}
-        USER_LAUNCH: ${USER_LAUNCH:-simple_test.launch}
+        USER_PACKAGE: ${USER_PACKAGE:-rcjp_mission}
+        USER_LAUNCH: ${USER_LAUNCH:-mission.launch}
     # platform_manager と同じ条件（既定の bridge と、この ROS_MASTER_URI）
     network_mode: bridge
     environment:

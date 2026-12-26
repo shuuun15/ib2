@@ -1,12 +1,45 @@
-"""競技の手順。ドック → 点検エリア → 撮影 → ドック。ROS に依存しない。"""
+"""競技の手順と、飛行の記録。"""
+import json
+import os
 import re
+import time
 
 import numpy as np
 
-from rcjp_mission.avoid import Crossing
-from rcjp_mission.detect import CLASSES
-from rcjp_mission.geometry import dock_to_iss, stereo_facing
-from rcjp_mission.spots import FIXED
+from rcjp_mission.control import dock_to_iss, stereo_facing
+from rcjp_mission.route import Crossing
+from rcjp_mission.spots import fixed_target
+
+# ===== 飛行の記録 =====
+
+def plain(x):
+    """numpy の値を、JSON に書ける形にする"""
+    if isinstance(x, np.ndarray):
+        return plain(x.tolist())                             # 0次元の配列は、リストではなく数になる
+    if isinstance(x, (list, tuple)):
+        return [plain(v) for v in x]
+    if isinstance(x, (bool, np.bool_)):
+        return bool(x)
+    if isinstance(x, (float, np.floating)):
+        return round(float(x), 4) if np.isfinite(x) else None
+    if isinstance(x, np.integer):
+        return int(x)
+    return x
+
+
+class Record:
+    def __init__(self, folder, clock):
+        folder = os.path.expanduser(folder)
+        os.makedirs(folder, exist_ok=True)
+        self.path = os.path.join(folder, time.strftime("%Y%m%d_%H%M%S.jsonl"))
+        self._file, self._clock = open(self.path, "w", buffering=1), clock
+
+    def __call__(self, kind, **values):
+        line = {"kind": kind, "clock": round(self._clock(), 3), **{k: plain(v) for k, v in values.items()}}
+        self._file.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+
+# ===== 競技の手順 =====
 
 DOCK_FRONT = dock_to_iss([0.25, 0, 0])        # ドックの前方 25 cm。始まりと終わりの位置
 GATE = np.array([10.936, -4.09, 4.82])        # ナビゲーションエリアの手前
@@ -20,16 +53,13 @@ class MissionError(Exception):
 
 
 def read_instruction(text):
-    """指示の文から、固定対象と可搬対象の名前を取り出す。"""
-    m = re.search(r"take pictures of (\S+) and (\S+?),?(?: and return)?\.?$", text.strip())
-    if not m:
-        raise MissionError("指示を読めない: {}".format(text))
-    fixed, portable = m.groups()
-    if portable in FIXED:
-        fixed, portable = portable, fixed
-    if fixed not in FIXED or not any(portable.startswith(c) for c in CLASSES[1:]):
-        raise MissionError("知らない対象: {} と {}".format(fixed, portable))
-    return fixed, portable
+    """指示の文から、固定対象と可搬対象の名前を、書かれたとおりに取り出す。文を読めなければ、どちらも空にする。
+
+    知らない名前でも止めない（可搬対象には、公開されていない物もある）。撮れなくても、往復の点は取れる。
+    """
+    m = re.search(r"take pictures of (.+?) and (.+?),?(?: and return)?\.?$", text.strip(), re.IGNORECASE)
+    fixed, portable = m.groups() if m else ("", "")
+    return (portable, fixed) if fixed_target(portable) is not None else (fixed, portable)
 
 
 class Mission:
@@ -38,18 +68,20 @@ class Mission:
     def __init__(self, robot, vision, photographer, start_competition, say=lambda text: None, log=lambda kind, **k: None):
         self._robot, self._vision, self._photographer = robot, vision, photographer
         self._start_competition, self._say, self._log = start_competition, say, log
+        self._space = None                    # 行きに作った地図
 
     def run(self):
         robot = self._robot
         self._prepare()
         fixed, portable = read_instruction(self._start())
         self._say("target: {} and {}".format(fixed, portable))
+        self._photographer.aim(fixed, portable)
 
         robot.fly_to(GATE, stereo_facing(OUT), passing=True, limit=60.0)
-        self._cross("outbound", -1, INSIDE_Y)
-        done = self._photographer.run(fixed, portable)
+        self._cross("outbound", -1, INSIDE_Y, leave=self._photographer.ready)
+        done = self._photographer.run()
         self._say("photos: {}/2".format(done))
-        self._cross("return", 1, GATE[1])
+        self._cross("return", 1, GATE[1], beyond=DOCK_FRONT)
         self._say("docking")
         robot.fly_to(DOCK_FRONT, stereo_facing(HOME), limit=60.0)
         self._log("docked", p=robot.p, now=robot.now, bumps=robot.bumps)
@@ -77,9 +109,12 @@ class Mission:
             self._robot.wait(1.0)
         raise MissionError("/competition_start が受け付けられない")
 
-    def _cross(self, name, s, goal):
+    def _cross(self, name, s, goal, **onward):
+        """片道を飛ぶ。onward は、線で止まらずに次へ向かうための条件（Crossing の beyond か leave）"""
         self._say(name)
-        crossing = Crossing(self._robot, s, goal, report=lambda **k: self._log(name, **k))
+        space = self._space.again(self._robot.p, self._robot.now) if self._space else None
+        crossing = Crossing(self._robot, s, goal, space=space, report=lambda **k: self._log(name, **k), **onward)
         arrived = crossing.fly()
+        self._space = crossing.space
         self._photographer.people = list(crossing.space.people.centers(self._robot.now).values())
         self._say("{}: {} ({:.0f} s)".format(name, "arrived" if arrived else "time out", self._robot.now))

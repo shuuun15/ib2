@@ -1,3 +1,5 @@
 **/__pycache__
 src/CMakeLists.txt
 .git
+# 単体テストは競技では使わないので、提出用イメージに入れない
+src/rcjp_mission/test

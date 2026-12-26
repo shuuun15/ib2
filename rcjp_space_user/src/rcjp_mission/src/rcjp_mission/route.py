@@ -1,16 +1,17 @@
-"""地図の上で、目標までの残り時間を求め、動きとカメラの向きを選ぶ。ROS に依存しない。座標は iss_body。
-
-進む向き s は、行きが -1（y が減る）、帰りが +1。
-"""
+"""経路の選び方と、よけながら片道を飛ぶ手順。ROS に依存しない。座標は iss_body。"""
 import numpy as np
 
-from rcjp_mission.pilot import ACC, VMAX
-from rcjp_mission.space_map import CELL, CELLS, INSIDE, LAYER, LOW, NX, SHAPE, STRIDE, Y, cell
+from rcjp_mission.control import ACC, VMAX, course, spend, toward
+from rcjp_mission.world import CELL, CELLS, INSIDE, LAYER, LOW, NX, SHAPE, STRIDE, SpaceMap, Y, cell
+
+# ===== 残り時間、動きとカメラの向き =====
+# 進む向き s は、行きが -1（y が減る）、帰りが +1。
 
 THING, WALL, CENTER = 0.09, 0.06, 0.08        # 物・壁・宇宙飛行士の中心（0.52 m の外）との隙間の下限 [m]
 WISH = 0.36                                   # 物との間に、できれば空けたい隙間 [m]
 HEAVY = 2.5                                   # 隙間が狭い所を避ける強さ
-GROW = 0.015                                  # 人との隙間の下限を、止まるまでの時間1秒ごとに広げる量 [m]
+GROW = 0.015                                  # 人との隙間の下限を、先の時刻ほど広げる量 [m/s]。人は動くため
+SPARE = 0.06                                  # 次の行き先へまっすぐ向かう道で、物・人との隙間の下限に足す量 [m]
 
 CYCLE = 0.7                                   # 引き直しの間隔 [s]
 STEPS, DT = 24, 0.5                           # 動きの候補を先まで計算する回数と刻み [s]
@@ -103,17 +104,26 @@ def descend(field, p, n=36):
 
 
 def steer(p, v, lane, speed, s, goal, dt):
-    """通路 lane へ寄りながら速さ speed で進むときの、速度の指令と、加速の限界を守った dt 秒後の速度"""
+    """通路 lane へ寄りながら速さ speed で進むときの、速度の指令と、加速の限界を守った dt 秒後の速度。
+
+    目標の線で止まるための減速は、横へ寄る動きより先に取る。ただし、横の動きを止めている途中なら、その分の加速は残す。
+    """
     e = np.stack([lane[..., 0] - p[..., 0], lane[..., 1] - p[..., 2]], -1)
     d = np.linalg.norm(e, axis=-1)
     across = np.minimum(np.sqrt(2 * 0.64 * ACC * d), 0.16) * np.clip(d / 0.03, 0, 1)
-    left = np.maximum((goal - p[..., 1]) * s, 0)
-    along = np.minimum(np.minimum(speed, np.sqrt(2 * 0.73 * ACC * left)), np.sqrt(VMAX ** 2 - across ** 2))
+    stop = np.sqrt(2 * 0.73 * ACC * np.maximum((goal - p[..., 1]) * s, 0))      # 目標の線で止まれる速さ
+    along = np.minimum(np.minimum(speed, stop), np.sqrt(VMAX ** 2 - across ** 2))
     k = across / np.maximum(d, 1e-6)
     cmd = np.stack([e[..., 0] * k, s * along, e[..., 1] * k], -1)
-    dv = cmd - v
-    n = np.linalg.norm(dv, axis=-1)
-    return cmd, v + dv * np.minimum(1.0, ACC * dt / np.maximum(n, 1e-9))[..., None]
+    dv, most = cmd - v, ACC * dt
+    step = dv * np.minimum(1.0, most / np.maximum(np.linalg.norm(dv, axis=-1), 1e-9))[..., None]
+
+    side = dv * [1, 0, 1]                                                       # 横の動きを止めている途中なら、その分の加速を残す
+    keep = np.minimum(np.linalg.norm(side, axis=-1), 0.64 * most) * ((side * v).sum(-1) < 0)
+    brake = np.clip(v[..., 1] * s - stop, 0, np.sqrt(most ** 2 - keep ** 2))    # 目標の線で止まるのに要る減速
+    late = ((brake > 0) & (step[..., 1] * s > -brake))[..., None]
+    step = np.where(late, spend(most, brake[..., None] * [0, -s, 0], side), step)
+    return np.where(late, v + 2 * step, cmd), v + step                          # 2倍は、次の指令まで同じ加速を続けるため
 
 
 class Choice:
@@ -155,6 +165,7 @@ def choose(space, field, p, v, s, goal, margin, level, last, way, push=False):
     forward = last_v[:, 1] * s
     waste = (VMAX - np.clip(forward, -VMAX, VMAX)) ** 2 + (last_v ** 2).sum(-1) - forward ** 2
     cost += field[cell(end)] + waste / (2 * ACC * VMAX) * np.where((goal - end[:, 1]) * s > 0.5, 1.0, 0.0)
+    cost += DT * (((goal - path[..., 1]) * s > 0.05) | (np.linalg.norm(vel, axis=-1) > 0.03)).sum(0)      # 着いて止まるまでの時間
 
     k = int(np.ceil(CYCLE / DT))
     b, bv = path[k - 1], vel[k - 1]
@@ -186,6 +197,19 @@ def choose(space, field, p, v, s, goal, margin, level, last, way, push=False):
     return Choice(lane[i], speed[i], bool(safe.any()), path[:, i])
 
 
+def is_clear(space, path, margin):
+    """path（今から DT ごとの位置）が、見えている空間の中だけを通り、物・壁・人から離れているか。道をいくつか並べて（時刻 x n x 3）渡してもよい。
+
+    地図より奥（y < LOW）は調べない
+    """
+    layer = (path[..., 1] - LOW[1]) // CELL
+    thing, wall, center, unseen = space.gaps(path)
+    grow = (GROW * DT * np.arange(1, len(path) + 1)).reshape((-1,) + (1,) * (path.ndim - 2))
+    free = ((thing - grow * space.is_body[cell(path)] >= margin + SPARE) & (center - grow >= CENTER + SPARE)
+            & (wall >= WALL + 0.02) & ~unseen & (layer >= space.first) & (layer < space.last))    # 用意した範囲の外は、わからない
+    return (free | (layer < 0)).all(0)
+
+
 def look_at(space, way, path, p, s, stuck):
     """カメラの向き。これから通る所の、まだ見ていない場所 → 経路の先の、まだ見ていない場所 → 経路の 1.2 m 先と前の間、の順に選ぶ。"""
     front = np.array([0, s, 0.0])
@@ -210,3 +234,95 @@ def look_at(space, way, path, p, s, stuck):
     q = unseen(way) if len(way) else way
     g = unit(q[0] - p if len(q) else far(1.2))
     return g if stuck > 3 else unit(front + g)
+
+
+# ===== よけながら片道を飛ぶ =====
+# robot に頼むのは次の4つだけで、試験場のロボットと本物のロボットで使い方をそろえる。
+#   look(f)              2眼カメラを向き f へ向け、いちばん新しい View を返す。届いていなければ None
+#   follow(policy, sec)  sec 秒のあいだ、policy(位置, 速度) が返す速度で飛ぶ
+#   p, v, now            位置、速度、競技を始めてからの時刻
+#   station              宇宙空間でのきぼうの姿勢（4x4）。漂っている物が船内を流れる分を求める
+
+GIVE_UP = {-1: 700.0, 1: 820.0}               # 飛ぶのをやめる時刻 [s]
+PUSH = {-1: 400.0, 1: 650.0}                  # 条件なしで進み始める時刻 [s]。着けない損のほうが、触れる減点より大きい
+
+
+class Crossing:
+    """片道。s は進む向き（行き -1、帰り +1）、goal は着く線の y。線で止まると遅いので、次の2つのときは止まらない。
+
+    beyond（線の先の行き先）まで、見えている空間の中をまっすぐ行けるとわかったら、見続けながらそこへ向かう。
+    leave(space) が True になったら、線に着く前でも、動いたまま終える。
+    """
+
+    def __init__(self, robot, s, goal, space=None, beyond=None, leave=lambda space: False, report=lambda **k: None):
+        self._robot, self._s, self._goal, self._report = robot, s, goal, report
+        self._beyond, self._leave, self._straight = beyond, leave, False
+        self.space = space or SpaceMap(robot.p, robot.now)
+        self._front = np.array([0, s, 0.0])
+        self._last = self._field = None
+        self._cycles = 0
+        self._best = (goal - robot.p[1]) * s
+        self._slow = robot.now
+
+    def _stuck(self):
+        """進めていない時間 [s]。50 cm 進むと 60 秒ぶん戻る"""
+        left = (self._goal - self._robot.p[1]) * self._s
+        self._slow = min(self._robot.now, self._slow + 120.0 * max(self._best - left, 0.0))
+        self._best = min(self._best, left)
+        return self._robot.now - self._slow
+
+    def cycle(self):
+        """1回ぶん（見る → 地図 → 残り時間 → 動き → カメラの向き）を計算し、動き（位置と速度から速度の指令を返す関数）を返す。
+
+        画像が届いていなければ None
+        """
+        robot, s, goal, space = self._robot, self._s, self._goal, self.space
+        stuck = self._stuck()
+        push = robot.now > PUSH[s]
+        level = next(x for x in LEVELS if stuck < x.until)
+        space.trust, space.keep = level.trust, level.margin
+        view = robot.look(self._front)
+        if view is None:
+            return None
+        p, v = robot.p, robot.v
+        space.add(view, robot.now, p, robot.station)
+        space.prepare(p, s)
+        margin = thing_margin(space, level)
+        if self._field is None or self._cycles % 3 == 0:
+            self._field = time_to_go(space, s, goal, margin, level, stuck, push)
+        way = descend(self._field, p)
+        self._last = move = choose(space, self._field, p, v, s, goal, margin, level, self._last, way, push)
+        path = move.path
+        self._straight = False
+        if self._beyond is not None:
+            onward = course(p, v, self._beyond)
+            self._straight = bool(is_clear(space, onward, margin))
+            if self._straight:
+                way = path = onward
+        self._front = look_at(space, way, path, p, s, stuck)
+        self._cycles += 1
+        thing, wall, center, _ = space.gaps(p)
+        self._report(t=robot.now, p=p, v=v, lane=move.lane, speed=move.speed, safe=move.safe, straight=self._straight,
+                     stuck=stuck, thing=thing, wall=wall, center=center, people=space.centers, offset=space.offset,
+                     noise=space.noise, front=self._front, station=robot.station, whole=view.people, parts=view.parts)
+        if self._straight:
+            return toward(self._beyond)
+        return lambda p, v: steer(p, v, move.lane, move.speed, s, goal, 0.1)[0]
+
+    def arrived(self):
+        left = (self._goal - self._robot.p[1]) * self._s
+        return left < 0 if self._straight else left < 0.05 and np.linalg.norm(self._robot.v) < 0.03
+
+    def fly(self, stopped=lambda: False):
+        """着いたら True。時間切れか、stopped() が True になったら False"""
+        while self._robot.now < GIVE_UP[self._s] and not stopped():
+            policy = self.cycle()
+            if policy is None:
+                self._robot.follow(lambda p, v: np.zeros(3), 0.2)
+                continue
+            if self._leave(self.space):
+                return True
+            self._robot.follow(policy, CYCLE)
+            if self.arrived():
+                return True
+        return False

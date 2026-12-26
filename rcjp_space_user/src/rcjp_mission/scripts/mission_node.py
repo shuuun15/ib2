@@ -17,9 +17,8 @@ from score_manager.srv import CaptureReport
 from std_msgs.msg import Time
 from std_srvs.srv import Trigger
 
-from rcjp_mission.mission import Mission, MissionError
+from rcjp_mission.mission import Mission, MissionError, Record
 from rcjp_mission.photo import Photographer
-from rcjp_mission.record import Record
 from rcjp_mission.robot import Robot, RobotError, Stopped
 from rcjp_mission.vision import Cameras, Vision
 
@@ -69,7 +68,7 @@ class MissionNode:
         self._thread = None
         self._lock = threading.Lock()
         self._robot = Robot(self._stop.is_set)
-        self._robot.vision = Vision(Cameras(), self._robot.body)
+        self._robot.vision = Vision(Cameras(), self._robot.body, lambda: self._robot.station)
         self._robot.vision.warm_up()
         self._reporter = Reporter()
         self._start_service = rospy.ServiceProxy("/competition_start", Trigger)

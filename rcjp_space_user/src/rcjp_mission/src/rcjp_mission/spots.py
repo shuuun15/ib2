@@ -6,9 +6,9 @@ import os
 
 import numpy as np
 
-from rcjp_mission.detect import CLASSES
-from rcjp_mission.pilot import ACC, VMAX, WMAX, turn_acc
-from rcjp_mission.space_map import DATA, RADIUS
+from rcjp_mission.camera import CLASSES
+from rcjp_mission.control import ACC, turn_acc, VMAX, WMAX
+from rcjp_mission.world import DATA, RADIUS
 
 # 固定対象の位置（公開されている設定の値）
 FIXED = {
@@ -16,29 +16,41 @@ FIXED = {
     "airlock": (10.925918579101562, -10.028264999389648, 5.313942909240723),
     "window": (11.7, -11.364152908325195, 4.573802947998047),
 }
-# 物の中心から端まで [m]。箱は向きがわからないので、最大の 0.43 m より少し小さい、平均的な値を使う
-EXTENT = {"laptop": 0.27, "tape": 0.10, "coke": 0.16, "ctb": 0.38, "astrobee": 0.25, "astronaut": 0.90}
+# 物の中心から、いちばん遠い端まで [m]
+EXTENT = {"laptop": 0.32, "tape": 0.10, "coke": 0.16, "ctb": 0.43, "astrobee": 0.25, "astronaut": 0.90}
 
-GAP = 0.05                    # 物との間に残す隙間 [m]
-WALL_KEEP = 0.17              # 飛ぶ線を壁から離す距離 [m]（機体の中心から）
+GAP = 0.10                    # 物との間に残す隙間 [m]。覚えた位置の誤差（ふつう 0.1 m、ノートPCで 0.2 m まで）を見込む
+WALL_KEEP = 0.20              # 飛ぶ線を壁から離す距離 [m]（機体の中心から）
 NEAR = 0.58                   # これより近い撮影位置は、なるべく避ける [m]
 DETOUR = 12.0                 # まっすぐ飛べない線は、点を1つはさむ分だけ遅いとみなす [s]
 _TURN = turn_acc(np.array([0, 0, 1.0]))
+
+
+def fixed_target(name):
+    """指示に書かれた固定対象の名前から、位置を返す。知らない名前なら None"""
+    return next((p for k, p in FIXED.items() if k in name.lower()), None)
 
 
 def distance(a, b):
     return np.linalg.norm(np.asarray(a) - b, axis=-1)
 
 
-def ramp(d, v, a):
-    """止まった所から d だけ動いて止まるまでの時間。v は速さの上限、a は加速の上限"""
-    return np.where(d < v * v / a, 2 * np.sqrt(np.maximum(d, 0) / a), d / v + v / a)
+def ramp(d, v, a, u=0.0):
+    """d だけ先で止まるまでの時間。v は速さの上限、a は加速の上限、u は今の速さ。止まりきれないときは、行きすぎてから戻る"""
+    past = np.maximum(u * u / (2 * a) - d, 0)
+    top = np.sqrt(np.maximum(a * d + u * u / 2, 0))                # 上限がないときの、いちばん速い速さ
+    ahead = np.where(top < v, 2 * top - u, v - u + (d + u * u / (2 * a)) * a / v) / a
+    return np.where(past > 0, u / a + 2 * np.sqrt(past / a), ahead)
 
 
-def leg(p0, f0, p1, f1):
-    """位置 p0・正面の向き f0 から p1・f1 へ動く時間。進みながら向きを変える"""
+def leg(p0, f0, p1, f1, v0=np.zeros(3)):
+    """位置 p0・正面の向き f0・速度 v0 から、p1・f1 へ動いて止まるまでの時間。進みながら向きを変える"""
     turn = np.arccos(np.clip((np.asarray(f0) * f1).sum(-1), -1, 1))
-    return np.maximum(ramp(distance(p1, p0), VMAX, ACC), ramp(turn, WMAX, _TURN))
+    way = np.asarray(p1) - p0
+    d = np.linalg.norm(way, axis=-1)
+    u = np.maximum((way * v0).sum(-1) / np.maximum(d, 1e-9), 0)
+    astray = np.sqrt(np.maximum(np.dot(v0, v0) - u * u, 0))        # 横へそれる速さと、離れる速さ
+    return np.maximum(ramp(d, VMAX, ACC, u) + astray / ACC, ramp(turn, WMAX, _TURN))
 
 
 def distance_to_line(a, b, c):
@@ -86,6 +98,15 @@ class Paths:
         w = self.room.gap(a + t * (b - a))
         return out + np.maximum(0, np.minimum(WALL_KEEP, np.minimum(w[0], w[-1]) - 0.01) - w.min(0))
 
+    def clear(self, path):
+        """path（通る位置。道をいくつか並べて（時刻 x n x 3）渡してもよい）のどこでも、よける物と壁から離れているか。
+
+        始めか終わりがすでに近いときは、それ以上近づかなければよい
+        """
+        def far(d, keep):
+            return d.min(0) >= np.minimum(keep, np.minimum(d[0], d[-1]) - 0.02)
+        return np.all([far(self.room.gap(path), WALL_KEEP)] + [far(distance(path, p), r) for p, r in self.balls], 0)
+
     def via(self, a, b):
         """まっすぐ飛べないときに、はさむ点のリスト。まっすぐ飛べるか、よい点がなければ空"""
         if self.lack(a, b, 60) <= 1e-6:
@@ -101,18 +122,23 @@ class Paths:
         return [q[i]] if cost[i] < 100 else []
 
     def spots(self, target, reach):
-        """target を撮れる位置の候補（位置、正面の向き、好ましくなさ [s]）。距離は reach 以内"""
+        """target を撮れる位置の候補（位置、正面の向き、好ましくなさ [s]）。距離は reach 以内。
+
+        すぐ前を物にふさがれて候補がないときは、物との隙間を詰める。それでもなければ、いちばん近くまで行ける所を返す。
+        """
         q = self.room.points
-        free = np.ones(len(q), bool)
+        gap = np.full(len(q), np.inf)
         for p, r in self.balls:
-            free &= distance(q, p) > r
+            gap = np.minimum(gap, distance(q, p) - r)
         d = np.asarray(target, float) - q
         r = np.linalg.norm(d, axis=1)
         tilt = abs(np.degrees(np.arcsin(np.clip(d[:, 2] / np.maximum(r, 1e-6), -1, 1))))
-        for steep, far in ((35, reach), (45, reach), (50, 0.90)):
-            k = np.flatnonzero(free & (r > 0.3) & (r <= far) & (tilt <= steep))
+        for gap_lost, steep, far in ((0, 35, reach), (0, 45, reach), (0, 50, 0.90), (GAP / 2, 50, 0.90), (GAP, 50, 0.90)):
+            k = np.flatnonzero((gap > -gap_lost) & (r > 0.3) & (r <= far) & (tilt <= steep))
             if len(k):
                 break
+        else:
+            k = np.where(gap > 0, r, np.inf).argmin()[None]
         r = r[k]
         dislike = 8 * np.maximum(0, NEAR - r) + 0.5 * np.maximum(0, r - 0.7) + 3 * np.maximum(0, 0.33 - self.room.gaps[k])
         return q[k], d[k] / r[:, None], dislike
@@ -126,27 +152,32 @@ class Stop:
         self.seconds = seconds                # 全部撮って帰りの出発点に着くまでの見積もり [s]
 
 
-def plan(room, here, face, targets, things, end):
-    """全部撮って end に着くまでがいちばん早くなるように撮影位置を選び、最初の1つを返す。撮れる位置がなければ None
+def plan(room, here, face, targets, things, end, v=np.zeros(3), straight=None):
+    """全部撮って end に着くまでがいちばん早くなるように撮影位置を選び、最初の1つを返す
 
-    targets: 撮る順の [(位置, 距離の上限)]（1つか2つ）、face: 今の正面の向き、end: (帰りの出発点, 正面の向き)
+    targets: 撮る順の [(位置, 距離の上限)]（1つか2つ）、face と v: 今の正面の向きと速度、end: (帰りの出発点, 正面の向き)
+    straight: 今の動きのまま向かってよい位置かを調べる関数。渡すと、最初の位置をその中から選ぶ。なければ None を返す
     """
     paths = Paths(room, things)
 
-    def cost(a, fa, b, fb):
+    def cost(a, fa, b, fb, v0=np.zeros(3)):
         lack = paths.lack(a, b)
-        return leg(a, fa, b, fb) + np.where(lack > 1e-6, DETOUR + 20 * lack, 0.0)
+        return leg(a, fa, b, fb, v0) + np.where(lack > 1e-6, DETOUR + 20 * lack, 0.0)
 
     found = []
     for target, reach in targets:
         q, f, dislike = paths.spots(target, reach)
-        if not len(q):
-            break
-        come, leave = cost(here, face, q, f) + dislike, cost(q, f, *end) + dislike
+        if straight and not found:
+            k = straight(q)
+            if not k.any():
+                return None
+            q, f, dislike = q[k], f[k], dislike[k]
+            come = leg(here, face, q, f, v) + dislike
+        else:
+            come = cost(here, face, q, f, v) + dislike
+        leave = cost(q, f, *end) + dislike
         k = np.argsort(np.minimum(come, leave))[:200]
         found.append([v[k] for v in (q, f, come, leave)])
-    if not found:
-        return None
     q, f, come, leave = found[0]
     if len(found) == 1:
         total = come + leave
@@ -155,7 +186,7 @@ def plan(room, here, face, targets, things, end):
         q2, f2, _, leave = found[1]
         total = come[:, None] + cost(q[:, None], f[:, None], q2[None], f2[None]) + leave[None]
         i = np.unravel_index(total.argmin(), total.shape)[0]
-    return Stop(q[i], paths.via(np.asarray(here, float), q[i]), float(total.min()))
+    return Stop(q[i], [] if straight else paths.via(np.asarray(here, float), q[i]), float(total.min()))
 
 
 def return_point(room, things, y=-9.0, near=(10.936, -9.0, 4.90)):

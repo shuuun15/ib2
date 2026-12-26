@@ -3,6 +3,9 @@
 シミュレータでは、きぼうのモデルが時間とともに動く（数分で数十 cm）。/sensor_fusion/navigation は
 この動きを含まないため、壁やドックに対する位置とずれていく。採点と同じ TF を本当の位置とみなし、
 航法の値とのずれを直しながら飛ぶ。
+
+撮影対象や宇宙飛行士は宇宙空間に浮いているので、きぼうが動くと船内を流れて見える。その分は、宇宙空間での
+きぼうの姿勢（station）から求める。航法と TF のずれからは求められない（きぼうの回転の分が入らない）。
 """
 import threading
 import time
@@ -23,13 +26,24 @@ from ib2_msgs.msg import (
 )
 from std_msgs.msg import Bool
 
-from rcjp_mission.geometry import angle_between, dock_to_iss, iss_to_dock, pose, stereo_facing, turn_frame
-from rcjp_mission.pilot import ACC, VMAX, Pilot
+from rcjp_mission.control import (
+    angle_between,
+    dock_to_iss,
+    iss_to_dock,
+    matrix,
+    Pilot,
+    pose,
+    stereo_facing,
+    toward,
+    turn_frame,
+)
 
 OWN_CONTROL = "/rcjp/own_control"       # 自前の制御を使っているあいだ True。見張り（guard_node.py）が読む
 SERVER_TIMEOUT = 20.0
 BUMP = 0.15                             # 目標からこれよりずれたら、何かに触れたとみなす [m]
+SILENCE = 0.5                           # 航法か力の指令がこれだけ途切れたら、止まったとみなす [s]
 FRAME_LIMIT = np.array([12.0, 3.0, 3.0])      # dock_body での位置が、これより外なら誤った値とみなす [m]
+MOVING = ("body", "iss_body")           # 動くのに、/tf_static にも入っている frame
 
 
 class RobotError(Exception):
@@ -56,6 +70,14 @@ def wrench_message(stamp, force, torque):
     return m
 
 
+class Listener(tf2_ros.TransformListener):
+    """TF を受け取る。動く frame の固定の値が先に届くと、tf2 は時刻の指定を無視して、いつも最新の値を返す。それを防ぐため、捨てる"""
+
+    def static_callback(self, data):
+        data.transforms = [t for t in data.transforms if t.child_frame_id not in MOVING]
+        super().static_callback(data)
+
+
 def ctl_goal(kind, p=(0, 0, 0), q=(0, 0, 0, 1.0)):
     goal = CtlCommandGoal(target=PoseStamped())
     goal.type.type = kind
@@ -66,15 +88,6 @@ def ctl_goal(kind, p=(0, 0, 0), q=(0, 0, 0, 1.0)):
     return goal
 
 
-def toward(goal):
-    """goal（iss_body）へまっすぐ向かい、着いたら止まる動き"""
-    def policy(p, v):
-        e = goal - p
-        d = np.linalg.norm(e)
-        return e / max(d, 1e-9) * min(VMAX, np.sqrt(2 * 0.73 * ACC * d)) * np.clip(d / 0.02, 0, 1)
-    return policy
-
-
 class Robot:
     """位置と速度は iss_body、向きは dock_body の四元数で受け渡しする。"""
 
@@ -83,17 +96,20 @@ class Robot:
         self._pilot, self._lock = Pilot(), threading.RLock()
         self._own, self._policy, self._count = False, None, 0
         self._nav, self._offset = None, np.zeros(3)
+        self._station = None
         self._start, self._cycle_end, self._seen = 0.0, 0.0, None
+        self._restarted = -np.inf                            # 航法を入れ直した時刻
         self.vision = None
         self.bumps = 0                                       # 目標から大きくずれた回数
         self._tf = tf2_ros.Buffer(rospy.Duration(20))
-        self._tf_listener = tf2_ros.TransformListener(self._tf)
+        self._tf_listener = Listener(self._tf)
         self._wrench = rospy.Publisher("/ctl/wrench", WrenchStamped, queue_size=1)
         self._own_pub = rospy.Publisher(OWN_CONTROL, Bool, queue_size=1, latch=True)
         self._start_up = SimpleActionClient("/sensor_fusion/navigation_start_up", NavigationStartUpAction)
         self._ctl = SimpleActionClient("/ctl/command", CtlCommandAction)
         rospy.Subscriber("/sensor_fusion/navigation", Navigation, self._on_navigation, queue_size=1, tcp_nodelay=True)
-        threading.Thread(target=self._keep_correcting, daemon=True).start()
+        for check in (self._check_position, self._check_navigation):
+            threading.Thread(target=self._repeat, args=(check,), daemon=True).start()
 
     # --- 位置 ---
 
@@ -111,6 +127,18 @@ class Robot:
         """機体の姿勢（iss_body、4x4）。stamp（秒）を渡すと、その時刻の値。わからなければ None"""
         x = self.dock_pose(stamp)
         return pose(*x) if x else None
+
+    @property
+    def station(self):
+        """宇宙空間でのきぼうの姿勢（4x4）。まだわからなければ None。geometry.carried に渡して、漂っている物を動かす"""
+        try:
+            t = self._tf.lookup_transform("base", "iss_body", rospy.Time(0)).transform
+        except tf2_ros.TransformException:
+            return self._station
+        m = np.eye(4)
+        m[:3, :3], m[:3, 3] = matrix(quat(t.rotation)), xyz(t.translation)
+        self._station = m
+        return m
 
     @property
     def clock(self):
@@ -154,10 +182,11 @@ class Robot:
                                      xyz(m.twist.linear), quat(m.pose.pose.orientation), xyz(m.twist.angular))
         self._wrench.publish(wrench_message(m.pose.header.stamp, force, torque))
 
-    def _keep_correcting(self):
+    @staticmethod
+    def _repeat(check):
         while not rospy.is_shutdown():
             rospy.sleep(0.1)
-            self._check_position()
+            check()
 
     def _check_position(self):
         """航法の値と TF のずれを少し直す。目標から大きくずれていたら、今の位置から飛び直す。毎秒 10 回呼ぶ"""
@@ -173,6 +202,24 @@ class Robot:
                 q, v = self._pilot.q_cmd, self._pilot.v_cmd
                 self._pilot.reset(x[0], x[1], xyz(self._nav.twist.linear))
                 self._pilot.q_cmd, self._pilot.v_cmd = q, v
+
+    def _check_navigation(self):
+        """航法が途切れたら、ファンを止め、航法を切って入れ直す。毎秒 10 回呼ぶ。
+
+        シミュレータの航法は、まれに何も知らせずに止まり、入れ直すまで戻らない。そのあいだ力を計算できず、
+        ファンは最後の指令のまま回り続ける。
+        """
+        now = self.clock
+        silent = now - self._nav.pose.header.stamp.to_sec() if self._own else 0.0
+        if silent < SILENCE or now - self._restarted < 3.0:
+            return
+        self._restarted = now
+        rospy.logwarn("航法が %.1f 秒途切れた。入れ直す", silent)
+        self._wrench.publish(wrench_message(rospy.Time.now(), np.zeros(3), np.zeros(3)))
+        # 続けて送ると、OFF を始める前に ON で上書きされることがある。OFF が済むのを待ってから ON を送る
+        off = NavigationStartUpGoal(command=NavigationStartUpGoal.OFF)
+        self._start_up.send_goal_and_wait(off, rospy.Duration(3), rospy.Duration(1))
+        self._start_up.send_goal(NavigationStartUpGoal(command=NavigationStartUpGoal.ON))
 
     def _correct(self, k):
         m = self._nav

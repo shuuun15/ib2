@@ -13,15 +13,14 @@ from geometry_msgs.msg import WrenchStamped
 from ib2_msgs.msg import CtlCommandAction, CtlStatusType, Navigation
 from std_msgs.msg import Bool
 
-from rcjp_mission.pilot import Pilot
-from rcjp_mission.robot import OWN_CONTROL, ctl_goal, quat, wrench_message, xyz
-
-SILENCE = 0.5                 # 力の指令がこれだけ途切れたら、代わりに止める [s]
+from rcjp_mission.control import Pilot
+from rcjp_mission.robot import ctl_goal, OWN_CONTROL, quat, SILENCE, wrench_message, xyz
 
 
 class Guard:
     def __init__(self):
-        self._watching, self._braking, self._last, self._count = False, False, None, 0
+        self._watching, self._braking, self._count = False, False, 0
+        self._last, self._seen = None, None                  # 力の指令と航法の、いちばん新しい時刻
         self._pilot, self._lock = Pilot(), threading.Lock()
         self._ctl = SimpleActionClient("/ctl/command", CtlCommandAction)
         self._pub = rospy.Publisher("/ctl/wrench", WrenchStamped, queue_size=1)
@@ -35,7 +34,7 @@ class Guard:
 
     def _on_wrench(self, m):
         if m._connection_header.get("callerid") != rospy.get_name():
-            self._last = m.header.stamp
+            self._last, self._braking = m.header.stamp, False      # 本体の指令が戻ったら、止めるのをやめて任せる
 
     def _on_navigation(self, m):
         self._count += 1
@@ -43,7 +42,10 @@ class Guard:
             return
         with self._lock:
             stamp = m.pose.header.stamp
-            self._last = self._last or stamp
+            # 航法が途切れていたあいだは、本体も力を計算できない。航法が戻った所から数え直す
+            if self._last is None or self._seen and (stamp - self._seen).to_sec() >= SILENCE:
+                self._last = stamp
+            self._seen = stamp
             state = xyz(m.pose.pose.position), xyz(m.twist.linear), quat(m.pose.pose.orientation), xyz(m.twist.angular)
             if not self._braking:
                 if (stamp - self._last).to_sec() < SILENCE:
