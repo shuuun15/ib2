@@ -64,17 +64,20 @@ cd ~/int-ball2_simulator/rcjp_space_2026 && mkdir -p shared_data_sim && docker b
 
 ## 3. 画像認識モデルを置く
 
-このリポジトリを取得して、モデル2つを GitHub Releases からダウンロードします。
+このリポジトリを取得します。
 
 ```bash
 git clone -b ercup2026 https://github.com/shuuun15/ib2.git ~/ib2
 ```
 
-```bash
-cd ~/ib2 && for f in objects.onnx digits.onnx; do curl -fL -o src/rcjp_mission/data/$f https://github.com/shuuun15/ib2/releases/download/models-v1/$f; done
-```
+画像認識モデルは公開していません。次の2つを用意して、`~/ib2/src/rcjp_mission/data/` に置きます。モデルがないと、イメージは作れても競技プログラムが起動しません。
 
-`ls -l src/rcjp_mission/data/` で、2つのファイルがそれぞれ約 10 MB あれば成功です。モデルのライセンス（AGPL-3.0）と学習方法は、[Release のページ](https://github.com/shuuun15/ib2/releases/tag/models-v1)に書いています。
+| ファイル | 使いみち | 入力の大きさ | クラス（この順番） |
+|---|---|---|---|
+| `objects.onnx` | 撮影対象と宇宙飛行士を見つける | 480 px | astronaut、laptop、tape、coke、ctb、astrobee |
+| `digits.onnx` | 箱の番号を読む | 320 px | 0〜9 |
+
+手元のモデルは、YOLO11n をシミュレータの画像で追加学習し、ONNX に書き出したものです。自分で用意するときも、同じ形式にします。
 
 ## 4. 提出用のイメージを作る
 

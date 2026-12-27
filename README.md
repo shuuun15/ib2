@@ -23,7 +23,7 @@ RoboCup@Space 2026 で Int-Ball2 を動かすプログラムと、提出用の D
 | `src/rcjp_mission/data/` | 画像認識モデル（`objects.onnx`、`digits.onnx`）と、船内の壁のデータ（`wall.npy`、`clear.npz`） |
 | `src/msgs/` | 通信に使うメッセージとサービスの定義（`ib2_msgs`、`platform_msgs`、`score_manager`） |
 
-`objects.onnx` と `digits.onnx` はライセンス（AGPL-3.0）の都合で Git に入れていません。[GitHub Releases](https://github.com/shuuun15/ib2/releases/tag/models-v1) から取得して、イメージを作る前に `src/rcjp_mission/data/` に置きます（[手順](docs/SETUP.md#3-画像認識モデルを置く)）。
+`objects.onnx` と `digits.onnx` は公開していません。イメージを作る前に、手元のモデルを `src/rcjp_mission/data/` に置きます（[手順](docs/SETUP.md#3-画像認識モデルを置く)）。
 
 ## 今できること
 
