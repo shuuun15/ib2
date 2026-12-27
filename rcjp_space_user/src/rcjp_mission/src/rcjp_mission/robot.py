@@ -31,6 +31,7 @@ from rcjp_mission.control import (
     dock_to_iss,
     iss_to_dock,
     matrix,
+    PASSING,
     Pilot,
     pose,
     stereo_facing,
@@ -310,7 +311,7 @@ class Robot:
     def fly_to(self, p, q=None, done=lambda: False, passing=False, limit=60.0):
         """p（iss_body）へまっすぐ飛び、向き q（dock_body の四元数）へ回る。
 
-        着くか、done() が True になったら戻る。passing なら、止まらずに 0.15 m まで近づいた所で着いたとみなす。
+        着くか、done() が True になったら戻る。passing なら、止まらずに PASSING まで近づいた所で着いたとみなす。
         着いたか done() なら True、limit 秒たったら False
         """
         p = np.asarray(p, float)
@@ -326,7 +327,7 @@ class Robot:
             left = np.linalg.norm(self.p - p)
             with self._lock:
                 turned = angle_between(self._pilot.q, self._pilot.q_cmd) < 0.03
-            if left < 0.15 if passing else turned and left < 0.03 and np.linalg.norm(self.v) < 0.02:
+            if left < PASSING if passing else turned and left < 0.03 and np.linalg.norm(self.v) < 0.02:
                 return True
             time.sleep(0.01)
         return False

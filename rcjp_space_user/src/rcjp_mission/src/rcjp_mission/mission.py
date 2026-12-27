@@ -42,7 +42,7 @@ class Record:
 # ===== 競技の手順 =====
 
 DOCK_FRONT = dock_to_iss([0.25, 0, 0])        # ドックの前方 25 cm。始まりと終わりの位置
-GATE = np.array([10.936, -4.09, 4.82])        # ナビゲーションエリアの手前
+HOME_Y = -4.09                                # ナビゲーションエリアを抜けて、帰りを終える所
 INSIDE_Y = -9.0                               # 点検エリアに入って、撮影を始める所
 OUT, HOME = np.array([0, -1.0, 0]), np.array([0, 1.0, 0])      # 行きと帰りの向き
 START_ATTEMPTS = 30
@@ -77,11 +77,10 @@ class Mission:
         self._say("target: {} and {}".format(fixed, portable))
         self._photographer.aim(fixed, portable)
 
-        robot.fly_to(GATE, stereo_facing(OUT), passing=True, limit=60.0)
         self._cross("outbound", -1, INSIDE_Y, leave=self._photographer.ready)
         done = self._photographer.run()
         self._say("photos: {}/2".format(done))
-        self._cross("return", 1, GATE[1], beyond=DOCK_FRONT)
+        self._cross("return", 1, HOME_Y, beyond=DOCK_FRONT)
         self._say("docking")
         robot.fly_to(DOCK_FRONT, stereo_facing(HOME), limit=60.0)
         self._log("docked", p=robot.p, now=robot.now, bumps=robot.bumps)

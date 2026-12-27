@@ -12,7 +12,7 @@ from rcjp_mission.camera import ASTRONAUT, class_of, CLASSES, FOCAL, locate, MAI
 from rcjp_mission.control import carried, course, main_facing, stereo_facing, unit
 from rcjp_mission.route import is_clear, LEVELS, thing_margin
 from rcjp_mission.world import RADIUS
-from rcjp_mission.spots import EXTENT, fixed_target, GAP, Paths, plan, return_point, Room
+from rcjp_mission.spots import around, ASIDE, EXTENT, fixed_target, GAP, Paths, plan, return_point, Room
 
 REPORT_RANGE, REPORT_ANGLE = 0.94, 24.0       # 報告する条件 [m, 度]。採点の条件に余裕をもたせる
 LOOK_EVERY = 0.2                              # 正面カメラの画像を調べる間隔 [s]
@@ -20,6 +20,8 @@ REPORT_EVERY = 0.8                            # 報告の間隔（実時間）[s
 REPORTS = 2                                   # 成功した報告を送る回数。採点側が1回を取りこぼすことがあるため
 FIXED_REACH, PORTABLE_REACH = 0.85, 0.75      # 撮影位置から対象までの距離の上限 [m]
 MOVED = 0.25                                  # 対象の位置の見積もりがこれだけ変わったら、撮影位置を選び直す [m]
+RECHECK = 1.0                                 # 飛んでいる道を、物の今の位置で見直す間隔 [s]
+CLOSER = 0.05                                 # 物や壁に、決めた距離よりこれだけ近づく道なら引き直す [m]
 SURE_RANGE, SURE_ANGLE = 0.80, 15.0           # この中に入っているのに失敗した報告は、位置か箱を間違えているしるし [m, 度]
 SHOT_LIMIT, PORTABLE_LIMIT = 100.0, 180.0     # 1つの対象、可搬対象全体にかける時間の上限 [s]
 READY_Y = -7.0                                # 行きの途中で撮影へ移るのは、ここを過ぎてから。点検エリアの手前の物が、2眼で測れる近さに入る
@@ -27,6 +29,8 @@ READY_REACH = 2.8                             # 1つ目の撮影位置までが�
 READY_VOTES, READY_NUMBER = 2.0, 3.0          # 可搬対象を見つけた、番号を読めた、とみなす値（どちらも、3〜4枚に写った分）
 HOME_FACE = np.array([-1.0, 0, 0])            # 2眼が帰りの向き（+y）を見るときの、正面の向き
 BACK = np.array([0, 1.0, 0])
+MAP_Y = -9.3                                  # ここより手前なら、帰りの地図の範囲に入っている
+START_Y = -9.0                                # 奥から帰り始めるときに向かう面。人が入りうる所（y > -8.85）は、まだ見ていないので入らない
 MIDDLE = 4.82                                 # 部屋の中ほどの高さ [m]
 
 
@@ -43,6 +47,7 @@ class Shot:
         self.station = station                # 位置 p が、いつのきぼうの姿勢（Robot.station）に合わせてあるか
         self.reported = 0                     # 成功した報告の回数
         self.tried, self.failed = 0, 0        # 報告した回数と、位置を直してから続けて失敗した回数
+        self.missed = 0                       # 同じく、報告の条件の中で、正面にあるのに失敗した回数（距離を疑うのに使う）
         self.seen = -np.inf                   # 正面カメラに最後に写った時刻
         self.checked = -np.inf
         self.number, self.wrong = 0.0, False  # 番号の合い具合と、違う箱だとわかったか
@@ -64,6 +69,7 @@ class Photographer:
         self._next_report = 0.0               # 次に報告してよい実時間。別の対象でも間を空ける
         self.people = []                      # 宇宙飛行士の中心（よける物に加える）
         self._first = None                    # ready で決めた、1つ目の撮影位置
+        self._rechecked = -np.inf             # 道を最後に見直した時刻
 
     def aim(self, fixed, portable):
         """撮る2つを決める。箱の番号は、ここから2眼で読み始める。箱は行きのあいだも写っているので、出発の時に呼ぶ"""
@@ -87,7 +93,7 @@ class Photographer:
 
         def straight(q):
             path = course(p, v, q)
-            return ((np.linalg.norm(q - p, axis=1) < READY_REACH) & Paths(self._room, things).clear(path)
+            return ((np.linalg.norm(q - p, axis=1) < READY_REACH) & Paths(self._room, things, ASIDE).clear(path)
                     & is_clear(space, path, thing_margin(space, LEVELS[0])))
         self._first = plan(self._room, p, self._front(), targets, things, self._end(), v, straight)
         if self._first is None:
@@ -104,13 +110,13 @@ class Photographer:
                 and (not self._vision.number or found[0].number >= READY_NUMBER))
 
     def run(self):
-        """aim で決めた2つを撮り、帰りの出発点へ向かい始める。知らない名前の物は撮らずに先へ進む。返り値は撮れた数"""
+        """aim で決めた2つを撮り、帰り始める。知らない名前の物は撮らずに先へ進む。返り値は撮れた数"""
         done = 0
         if self._place is not None:
             done += self._take_fixed()
         if self._cls is not None:
             done += self._take_portable(self._portable, self._cls)
-        self._go_home()
+        self._head_home()
         return done
 
     # --- 撮る順番 ---
@@ -126,14 +132,18 @@ class Photographer:
         return targets, things
 
     def _take_fixed(self):
-        robot, (targets, things) = self._robot, self._targets()
-        stop = self._first or plan(self._room, robot.p, self._front(), targets, things, self._end(), robot.v)
-        self._first = None
+        robot, targets = self._robot, self._targets()[0]
         shot = Shot(self._fixed, self._place, robot.clock)
+        stop, self._first = self._first or self._choose(shot), None
         self._log("plan", target=shot.name, p=stop.p, via=stop.via, seconds=stop.seconds,
                   portable=targets[1][0] if len(targets) > 1 else None, station=robot.station)
         self._shoot(shot, stop)
         return int(shot.reported > 0)
+
+    def _choose(self, shot):
+        """shot の撮影位置を、対象とよける物の、今の位置の見積もりから選ぶ"""
+        robot, targets = self._robot, self._targets()[0] if shot.thing is None else [(shot.p, PORTABLE_REACH)]
+        return plan(self._room, robot.p, self._front(), targets, self._around(shot), self._end(), robot.v)
 
     def _take_portable(self, name, cls):
         robot = self._robot
@@ -158,10 +168,8 @@ class Photographer:
         return 0
 
     def _portable_stop(self, shot):
-        """可搬対象の撮影位置を、今の位置の見積もりから選ぶ"""
-        robot, thing = self._robot, shot.thing
-        things = self._things(thing) + [(shot.p, shot.cls)]
-        stop = plan(self._room, robot.p, self._front(), [(shot.p, PORTABLE_REACH)], things, self._end())
+        """可搬対象の撮影位置を選び、記録する"""
+        robot, thing, stop = self._robot, shot.thing, self._choose(shot)
         self._log("plan", target=shot.name, p=stop.p, via=stop.via, seconds=stop.seconds, portable=shot.p,
                   age=robot.clock - thing.last, number=thing.number, station=robot.station)
         return stop
@@ -182,6 +190,10 @@ class Photographer:
         return ([(t.p, t.cls) for t in list(self._vision.objects.things) if t is not but and t.count >= 2]
                 + [(p, ASTRONAUT) for p in self.people])
 
+    def _around(self, shot):
+        """shot を撮りに行くときに、よける物。撮る物も入れる"""
+        return self._things(shot.thing) + [(shot.p, shot.cls)] if shot.thing is not None else self._targets()[1]
+
     def _end(self):
         return return_point(self._room, self._things()), HOME_FACE
 
@@ -194,19 +206,26 @@ class Photographer:
 
     def _shoot(self, shot, stop):
         robot, aim, plans, looks = self._robot, shot.p, 1, 0
+        points, better = [], None             # これから通る点と、引き直した撮影位置
 
         def moved():                          # 対象が、撮影位置を選んだときの見積もりと大きく違う所にあった
             return np.linalg.norm(shot.p - aim) > MOVED
 
         def done():
-            return self._step(shot) or moved()
+            nonlocal better
+            if self._step(shot) or moved():
+                return True
+            better = self._reroute(shot, points)
+            return better is not None
 
         while not shot.over and robot.clock - shot.started < SHOT_LIMIT:
-            for p in (*stop.via, stop.p) if stop else ():
-                robot.fly_to(p, done=done, passing=p is not stop.p, limit=40.0)
+            points, stop = [*stop.via, stop.p] if stop else [], None
+            while points:
+                robot.fly_to(points[0], done=done, passing=len(points) > 1, limit=40.0)
                 if shot.over or moved():
                     break
-            stop = None
+                points, better = [*better.via, better.p] if better else points[1:], None
+            points = []
             if moved():
                 aim, plans = shot.p, plans + 1
                 stop = self._portable_stop(shot) if plans <= 5 else None
@@ -232,6 +251,31 @@ class Photographer:
         r, angle = self._offset(shot.p)
         self._log("shot", target=shot.name, reported=shot.reported, tried=shot.tried, wrong=shot.wrong, number=shot.number,
                   p=shot.p, distance=r, angle=angle, seconds=robot.clock - shot.started, station=robot.station)
+
+    def _reroute(self, shot, points):
+        """points を順に通る道を、物の今の位置で見直す。近づきすぎるときは、選び直した撮影位置を返す。
+
+        物は船内を流れるので、選んだ時に空いていた道でも、飛んでいるあいだにふさがる
+        """
+        robot = self._robot
+        if not points or robot.clock - self._rechecked < RECHECK:
+            return None
+        self._rechecked = robot.clock
+        p, v, paths = robot.p, robot.v, Paths(self._room, self._around(shot), ASIDE)
+
+        def lack(points):
+            *via, end = points
+            path = around(p, v, via[0][None], end)[0] if via else course(p, v, end)[:, None]
+            return float(paths.lack_along(path, end)[0])
+        now = lack(points)
+        if now <= CLOSER:
+            return None
+        stop = self._choose(shot)
+        then = lack([*stop.via, stop.p])
+        if then > now - CLOSER:               # 選び直しても、あまり離れない
+            return None
+        self._log("reroute", target=shot.name, p=stop.p, via=stop.via, before=now, after=then)
+        return stop
 
     def _hold(self, done, sec):
         """その場で、done() が True になるまで待つ。sec 秒（実時間）たったら False"""
@@ -270,10 +314,11 @@ class Photographer:
         shot.tried += 1
         shot.reported += bool(ok)
         if ok:
-            shot.failed = 0
+            shot.failed = shot.missed = 0
             return
         r, angle = self._offset(shot.p)
         shot.failed += r < SURE_RANGE and angle < SURE_ANGLE
+        shot.missed += angle < SURE_ANGLE
 
     def _offset(self, p):
         """機体から点 p までの距離 [m] と、正面からの角度 [度]（採点と同じ式）"""
@@ -321,11 +366,13 @@ class Photographer:
         _, angle, far, r, number, cut = best
         shot.number += number
         # 距離は覚えていた値を使う。向きが大きくずれたときと、見かけの大きさ（端で切れていると、実際より遠く見える）
-        # からありえないときだけ替える。報告が続けて失敗したら、覚えていた値を疑って、範囲を狭める
+        # からありえないときだけ替える。報告が続けて失敗したら、覚えていた値を疑って、範囲を狭める。缶は小さく、遠くから測った
+        # 距離が手前にずれることがあるので、報告の条件ぎりぎりの失敗でも疑う
         known = np.linalg.norm(toward)
-        least = 0.0 if cut else 0.85 if shot.failed >= 2 else 0.55
+        doubtful = shot.failed >= 2 or CLASSES[shot.cls] == "coke" and shot.missed >= 2
+        least = 0.0 if cut else 0.85 if doubtful else 0.55
         if angle > 35 or not least * far < known < 1.35 * far:
-            known, shot.failed = far, 0
+            known, shot.failed, shot.missed = far, 0, 0
         shot.p = camera[:3, 3] + r * max(0.3, known)
         shot.seen = stamp
 
@@ -358,16 +405,34 @@ class Photographer:
         self._robot.fly_to(self._robot.p, stereo_facing(unit(f)), limit=20.0)
         self._robot.wait(1.0)
 
+    def _head_home(self):
+        """帰り始める。地図の範囲にいれば、その場から次へ渡す。奥にいれば、範囲に入る所へまっすぐ向かう。
+
+        出発点に寄ると、後ろ向きの速さがついたり、点をはさんで止まりかけたりして、帰りの始めに数秒遅れる
+        """
+        robot, home = self._robot, stereo_facing(BACK)
+        robot.face(home)
+        if robot.p[1] > MAP_Y:
+            self._log("home", end=robot.p, via=[])
+            return
+        end = Paths(self._room, self._things()).way_out(robot.p, robot.v, MAP_Y, START_Y)
+        if end is None:                       # まっすぐ出られない
+            self._go_home()
+            return
+        self._log("home", end=end, via=[])
+        robot.fly_to(end, home, done=self._on_the_map, limit=40.0)
+
+    def _on_the_map(self):
+        """帰りの地図の範囲に入り、2眼が帰りの向きを見ているか"""
+        body = self._robot.body()
+        return self._robot.p[1] > MAP_Y and body is not None and degrees_between(body[:3, 1], BACK) < 20
+
     def _go_home(self):
         """帰りの出発点へ向かう。2眼が帰りの向きを見て、地図の範囲に入ったら、止まらずに次へ渡す"""
         robot, things = self._robot, self._things()
         end, home = return_point(self._room, things), stereo_facing(BACK)
-        via = Paths(self._room, things).via(robot.p, end)
+        via = Paths(self._room, things).via(robot.p, end, robot.v)
         self._log("home", end=end, via=via)
         for p in via:
             robot.fly_to(p, home, passing=True, limit=40.0)
-
-        def ready():
-            body = robot.body()
-            return robot.p[1] > -9.3 and body is not None and degrees_between(body[:3, 1], BACK) < 20
-        robot.fly_to(end, home, done=ready, limit=40.0)
+        robot.fly_to(end, home, done=self._on_the_map, limit=40.0)

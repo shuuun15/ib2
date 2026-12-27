@@ -2,7 +2,7 @@
 import numpy as np
 
 from rcjp_mission.control import ACC, VMAX, course, spend, toward
-from rcjp_mission.world import CELL, CELLS, INSIDE, LAYER, LOW, NX, SHAPE, STRIDE, SpaceMap, Y, cell
+from rcjp_mission.world import CELL, CELLS, FRESH, INSIDE, LAYER, LOW, NX, SHAPE, STRIDE, SpaceMap, Y, cell
 
 # ===== 残り時間、動きとカメラの向き =====
 # 進む向き s は、行きが -1（y が減る）、帰りが +1。
@@ -14,6 +14,8 @@ GROW = 0.015                                  # 人との隙間の下限を、�
 SPARE = 0.06                                  # 次の行き先へまっすぐ向かう道で、物・人との隙間の下限に足す量 [m]
 
 CYCLE = 0.7                                   # 引き直しの間隔 [s]
+PATIENCE = 2.1                                # よける側が「まだ見ていない所」に戻ったとき、反対側へ移らずに見直す時間 [s]
+DRIFT = 0.02                                  # 前の通路へこれより速く寄っているときだけ見直す。遅ければ、反対側へ移っても損がない [m/s]
 STEPS, DT = 24, 0.5                           # 動きの候補を先まで計算する回数と刻み [s]
 LANES = np.array([(x, z) for x in np.linspace(10.17, 11.71, 10) for z in np.linspace(4.13, 5.73, 10)])      # 通路（x, z）
 SPEEDS = np.array([0.2, 0.14, 0.08, 0.0, -0.08])                                                        # 前へ進む速さ
@@ -126,6 +128,27 @@ def steer(p, v, lane, speed, s, goal, dt):
     return np.where(late, v + 2 * step, cmd), v + step                          # 2倍は、次の指令まで同じ加速を続けるため
 
 
+class AllSeen:
+    """地図 space を、まだ見ていない所がないものとして見せる"""
+
+    def __init__(self, space):
+        self._space = space
+
+    def __getattr__(self, name):
+        return getattr(self._space, name)
+
+    def gaps(self, q):
+        thing, wall, center, unseen = self._space.gaps(q)
+        return thing, wall, center, np.zeros_like(unseen)
+
+
+def leaves(lane, last, p):
+    """前の通路 last へ寄る途中なのに、通路 lane（いくつか並べてもよい）へ寄ると、向きが 60 度より大きく変わるか"""
+    old, new = last - p[[0, 2]], lane - p[[0, 2]]
+    far, n = np.linalg.norm(old), np.linalg.norm(new, axis=-1)
+    return (far > 0.1) & (n > 0.05) & (new @ old < 0.5 * far * n)
+
+
 class Choice:
     def __init__(self, lane, speed, safe, path):
         self.lane, self.speed = lane, speed   # 通路（x, z）と前へ進む速さ
@@ -133,12 +156,13 @@ class Choice:
         self.path = path                      # その動きで通る位置（DT ごと）
 
 
-def choose(space, field, p, v, s, goal, margin, level, last, way, push=False):
+def choose(space, field, p, v, s, goal, margin, level, last, way, push=False, onward=False):
     """通路と速さの候補（約 540 通り）を 12 秒先まで計算し、早く着けて余裕のある動きを選ぶ。
 
     次の引き直しのあとで止まろうとしても、見えている空間の中でぶつからずに止まれる動きだけを選ぶ。
     そういう動きがなければ、余裕の足りない分がいちばん小さい動きにする。
     push は時間が尽きそうなときの最後の手段で、いちばん余裕のある道を条件なしで進む。
+    onward なら、前の通路へ寄る向きを大きく変えないものだけから選ぶ。
     """
     ahead = way[[min(k, len(way) - 1) for k in (5, 9, 14, 20, 28)]][:, [0, 2]] if len(way) else LANES[:5]
     lanes = np.concatenate([LANES, ahead, [[p[0], p[2]]], [last.lane] if last else LANES[:1]])
@@ -188,6 +212,8 @@ def choose(space, field, p, v, s, goal, margin, level, last, way, push=False):
         cost[back] += 1e6
         safe &= ~back
         lack = lack + 9.0 * back
+    if onward:
+        safe &= ~leaves(lane, last.lane, p)
     if push:
         i = cost.argmin()
     elif safe.any():
@@ -261,6 +287,7 @@ class Crossing:
         self._front = np.array([0, s, 0.0])
         self._last = self._field = None
         self._cycles = 0
+        self._waited = -np.inf                # よける側を見直し始めた時刻
         self._best = (goal - robot.p[1]) * s
         self._slow = robot.now
 
@@ -291,8 +318,12 @@ class Crossing:
         if self._field is None or self._cycles % 3 == 0:
             self._field = time_to_go(space, s, goal, margin, level, stuck, push)
         way = descend(self._field, p)
-        self._last = move = choose(space, self._field, p, v, s, goal, margin, level, self._last, way, push)
-        path = move.path
+        move = choose(space, self._field, p, v, s, goal, margin, level, self._last, way, push)
+        path, wait = move.path, None if push else self._wait(move, p, v, margin, level, stuck, way)
+        if wait:
+            move, path = wait
+        else:
+            self._last = move
         self._straight = False
         if self._beyond is not None:
             onward = course(p, v, self._beyond)
@@ -303,11 +334,38 @@ class Crossing:
         self._cycles += 1
         thing, wall, center, _ = space.gaps(p)
         self._report(t=robot.now, p=p, v=v, lane=move.lane, speed=move.speed, safe=move.safe, straight=self._straight,
-                     stuck=stuck, thing=thing, wall=wall, center=center, people=space.centers, offset=space.offset,
-                     noise=space.noise, front=self._front, station=robot.station, whole=view.people, parts=view.parts)
+                     waiting=wait is not None, stuck=stuck, thing=thing, wall=wall, center=center, people=space.centers,
+                     offset=space.offset, noise=space.noise, front=self._front, station=robot.station, whole=view.people, parts=view.parts)
         if self._straight:
             return toward(self._beyond)
         return lambda p, v: steer(p, v, move.lane, move.speed, s, goal, 0.1)[0]
+
+    def _wait(self, move, p, v, margin, level, stuck, way):
+        """move が反対側へ移る動きで、その理由が「まだ見ていない所」だけなら、移らずに待つ動きと、見直す道を返す。
+
+        人のまわりは FRESH 秒でまだ見ていない所に戻るので、少し見れば通れることが多い。反対側へ移ると、
+        横の動きを打ち消すあいだに人の正面へ来て、体と天井にはさまれる
+        """
+        last, robot = self._last, self._robot
+        if last is None or not leaves(move.lane, last.lane, p):
+            return None
+        aside = last.lane - p[[0, 2]]
+        if v[[0, 2]] @ aside < DRIFT * np.linalg.norm(aside):
+            return None
+        since = robot.now - self._waited
+        if PATIENCE <= since < PATIENCE + FRESH:                                # 見直したばかりなら、続けては待たない
+            return None
+        seen, a = AllSeen(self.space), (p, v, self._s, self._goal, margin, level, last)
+        field = time_to_go(seen, self._s, self._goal, margin, level, stuck)
+        hoped = choose(seen, field, *a, descend(field, p))
+        if leaves(hoped.lane, last.lane, p):
+            return None
+        stay = choose(self.space, self._field, *a, way, onward=True)
+        if not stay.safe:
+            return None
+        if since >= PATIENCE:
+            self._waited = robot.now
+        return stay, hoped.path
 
     def arrived(self):
         left = (self._goal - self._robot.p[1]) * self._s

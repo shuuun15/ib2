@@ -7,8 +7,8 @@ import os
 import numpy as np
 
 from rcjp_mission.camera import CLASSES
-from rcjp_mission.control import ACC, turn_acc, VMAX, WMAX
-from rcjp_mission.world import DATA, RADIUS
+from rcjp_mission.control import ACC, course, PASSING, toward, turn_acc, VMAX, WMAX
+from rcjp_mission.world import DATA, RADIUS, wall_distance
 
 # 固定対象の位置（公開されている設定の値）
 FIXED = {
@@ -20,8 +20,10 @@ FIXED = {
 EXTENT = {"laptop": 0.32, "tape": 0.10, "coke": 0.16, "ctb": 0.43, "astrobee": 0.25, "astronaut": 0.90}
 
 GAP = 0.10                    # 物との間に残す隙間 [m]。覚えた位置の誤差（ふつう 0.1 m、ノートPCで 0.2 m まで）を見込む
+ASIDE = 0.45                  # 撮りに行くときは、小さい物でも中心からこれだけ離す [m]。すぐ横を通ると、カメラを向けるのが追いつかない
 WALL_KEEP = 0.20              # 飛ぶ線を壁から離す距離 [m]（機体の中心から）
 NEAR = 0.58                   # これより近い撮影位置は、なるべく避ける [m]
+WAYS = 200                    # はさむ点の候補のうち、実際に通る道まで調べる数
 DETOUR = 12.0                 # まっすぐ飛べない線は、点を1つはさむ分だけ遅いとみなす [s]
 _TURN = turn_acc(np.array([0, 0, 1.0]))
 
@@ -60,6 +62,26 @@ def distance_to_line(a, b, c):
     return np.linalg.norm(a + t[..., None] * u - c, axis=-1)
 
 
+def around(p, v, q, goal):
+    """位置 p、速度 v から、点 q を止まらずに抜けて goal へ飛ぶと通る位置（0.3 秒ごと）と、goal の手前 PASSING に着くまでの時間。
+
+    q の手前 PASSING で次へ向かうので、角の内側を通る。q をいくつか並べて（n x 3）渡し、位置は（時刻 x n x 3）で返す
+    """
+    p, v = np.broadcast_to(p, q.shape), np.broadcast_to(v, q.shape)
+    turned, seconds, path = np.zeros(len(q), bool), np.full(len(q), np.inf), [p]
+    for k in range(1, 601):
+        dv = toward(np.where(turned[:, None], goal, q))(p, v) - v
+        v = v + dv * np.minimum(1.0, ACC * 0.1 / np.maximum(np.linalg.norm(dv, axis=-1, keepdims=True), 1e-9))
+        p = p + v * 0.1
+        turned |= distance(p, q) < PASSING
+        seconds[turned & np.isinf(seconds) & (distance(p, goal) < PASSING)] = 0.1 * k
+        if k % 3 == 0:
+            path.append(p)
+        if np.isfinite(seconds).all():
+            break
+    return np.array(path), seconds
+
+
 class Room:
     """船内の空き具合（壁までの距離、10 cm 刻み）と、撮影位置の候補"""
 
@@ -78,11 +100,11 @@ class Room:
 
 
 class Paths:
-    """まっすぐ飛べる線かどうか。things はよける物 [(中心, 種類の番号)]"""
+    """まっすぐ飛べる線かどうか。things はよける物 [(中心, 種類の番号)]、aside は小さい物でも中心から離す距離 [m]"""
 
-    def __init__(self, room, things):
+    def __init__(self, room, things, aside=0.0):
         self.room = room
-        self.balls = [(np.asarray(p, float), EXTENT[CLASSES[c]] + RADIUS + GAP) for p, c in things]
+        self.balls = [(np.asarray(p, float), max(EXTENT[CLASSES[c]] + RADIUS + GAP, aside)) for p, c in things]
 
     def lack(self, a, b, n=16):
         """a から b へ飛ぶと、物や壁にどれだけ近づきすぎるか [m]。0 なら通れる。
@@ -107,8 +129,11 @@ class Paths:
             return d.min(0) >= np.minimum(keep, np.minimum(d[0], d[-1]) - 0.02)
         return np.all([far(self.room.gap(path), WALL_KEEP)] + [far(distance(path, p), r) for p, r in self.balls], 0)
 
-    def via(self, a, b):
-        """まっすぐ飛べないときに、はさむ点のリスト。まっすぐ飛べるか、よい点がなければ空"""
+    def via(self, a, b, v=np.zeros(3)):
+        """まっすぐ飛べないときに、はさむ点のリスト。まっすぐ飛べるか、よい点がなければ空。v は a での速度
+
+        a、点、b を結ぶ線で候補を絞り、残りは、今の速度から点の手前で曲がって実際に通る道で比べる
+        """
         if self.lack(a, b, 60) <= 1e-6:
             return []
         q = self.room.points[self.room.gaps >= 0.28]
@@ -118,8 +143,32 @@ class Paths:
             return []
         time = ramp(distance(q, a), VMAX, ACC) + ramp(distance(q, b), VMAX, ACC)
         cost = time + 1e3 * (self.lack(a, q, 60) + self.lack(q, b, 60))
-        i = cost.argmin()
-        return [q[i]] if cost[i] < 100 else []
+        if cost.min() >= 100:
+            return []
+        q = q[cost.argsort()[:WAYS]]
+        path, seconds = around(a, v, q, b)
+        return [q[(seconds + 1e3 * self.lack_along(path, b)).argmin()]]
+
+    def lack_along(self, path, end):
+        """end（1つか、道ごとの n x 3）へ向かう道 path（時刻 x n x 3）が、物や壁にどれだけ近づきすぎるか [m]。壁は細かい点で測る。
+
+        始めか end がすでに近いときは、それ以上近づかなければよいとみなす
+        """
+        def least(keep, there, slack):
+            return np.minimum(keep, np.minimum(*there) - slack)
+        walls = wall_distance(path[0, 0]), wall_distance(end)
+        out = np.maximum(0, least(WALL_KEEP, walls, 0.01) - wall_distance(path).min(0))
+        for p, r in self.balls:
+            out = out + np.maximum(0, least(r, (distance(path[0, 0], p), distance(end, p)), 0.02) - distance(path, p).min(0))
+        return out
+
+    def way_out(self, p, v, line, y):
+        """位置 p、速度 v から、奥行き y の面のどこかへまっすぐ向かい、手前の line をいちばん早く越える点。よい点がなければ None"""
+        q = np.stack(np.meshgrid(np.arange(10.3, 11.61, 0.1), [y], np.arange(4.3, 5.61, 0.1), indexing="ij"), -1).reshape(-1, 3)
+        path = np.concatenate([np.broadcast_to(p, (1,) + q.shape), course(p, v, q)])
+        seconds = 0.5 * (path[..., 1] > line).argmax(0) + 0.3 * distance(q, [10.936, y, 4.90])
+        ok = self.lack_along(path, q) <= 1e-6
+        return q[np.where(ok, seconds, np.inf).argmin()] if ok.any() else None
 
     def spots(self, target, reach):
         """target を撮れる位置の候補（位置、正面の向き、好ましくなさ [s]）。距離は reach 以内。
@@ -158,7 +207,7 @@ def plan(room, here, face, targets, things, end, v=np.zeros(3), straight=None):
     targets: 撮る順の [(位置, 距離の上限)]（1つか2つ）、face と v: 今の正面の向きと速度、end: (帰りの出発点, 正面の向き)
     straight: 今の動きのまま向かってよい位置かを調べる関数。渡すと、最初の位置をその中から選ぶ。なければ None を返す
     """
-    paths = Paths(room, things)
+    paths = Paths(room, things, ASIDE)
 
     def cost(a, fa, b, fb, v0=np.zeros(3)):
         lack = paths.lack(a, b)
@@ -186,7 +235,7 @@ def plan(room, here, face, targets, things, end, v=np.zeros(3), straight=None):
         q2, f2, _, leave = found[1]
         total = come[:, None] + cost(q[:, None], f[:, None], q2[None], f2[None]) + leave[None]
         i = np.unravel_index(total.argmin(), total.shape)[0]
-    return Stop(q[i], [] if straight else paths.via(np.asarray(here, float), q[i]), float(total.min()))
+    return Stop(q[i], [] if straight else paths.via(np.asarray(here, float), q[i], v), float(total.min()))
 
 
 def return_point(room, things, y=-9.0, near=(10.936, -9.0, 4.90)):
