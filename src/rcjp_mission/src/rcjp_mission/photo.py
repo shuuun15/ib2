@@ -23,6 +23,8 @@ MOVED = 0.25                                  # 対象の位置の見積もり�
 RECHECK = 1.0                                 # 飛んでいる道を、物の今の位置で見直す間隔 [s]
 CLOSER = 0.05                                 # 物や壁に、決めた距離よりこれだけ近づく道なら引き直す [m]
 SURE_RANGE, SURE_ANGLE = 0.80, 15.0           # この中に入っているのに失敗した報告は、位置か箱を間違えているしるし [m, 度]
+WRONG_NUMBER = -1.5                           # 番号の合い具合がこれより低い箱は、違う箱とみなす
+SAME_BOX = 0.65                               # 端だけが写った箱の中心は、0.5 m ほどずれる。別の箱なら、これより近くには並ばない [m]
 SHOT_LIMIT, PORTABLE_LIMIT = 100.0, 180.0     # 1つの対象、可搬対象全体にかける時間の上限 [s]
 READY_Y = -7.0                                # 行きの途中で撮影へ移るのは、ここを過ぎてから。点検エリアの手前の物が、2眼で測れる近さに入る
 READY_REACH = 2.8                             # 1つ目の撮影位置までが、これより近いときだけ移る [m]
@@ -148,7 +150,8 @@ class Photographer:
     def _take_portable(self, name, cls):
         robot = self._robot
         tried, start, looks = [], robot.clock, 0
-        while robot.clock - start < PORTABLE_LIMIT and len(tried) < 5:
+        # 違う箱だとわかった分は、回数に数えない。同じ箱は二度と候補にならないので、きりがある
+        while robot.clock - start < PORTABLE_LIMIT and sum(not wrong for *_, wrong in tried) < 5:
             found = self._candidates(cls, tried)
             if not found:
                 if looks == 8:
@@ -178,11 +181,18 @@ class Photographer:
         """可搬対象らしい物を、確かな順に返す。あきらめた物も、そのあとで新しく見えたら、もう一度候補にする。
 
         近くの別の物と1つに覚えてしまうことがあるので、ほかの種類の票のほうが多くても、3割以上あれば候補にする。
+        番号が違う箱は除く。そのそばに端だけが写った箱も、同じ箱を別の物として覚えたものなので除く。
         """
+        things = list(self._vision.objects.things)
+        others = [t for t in things if t.number < WRONG_NUMBER]
+
+        def is_other(t):
+            return t in others or not t.whole and any(np.linalg.norm(t.p - o.p) < SAME_BOX for o in others)
+
         def given_up(t):
             return any(t is u and (wrong or t.last <= when + 0.3) for u, when, wrong in tried)
-        found = [t for t in list(self._vision.objects.things)
-                 if t.votes[cls] > max(0.6, 0.3 * t.votes.max()) and t.p[1] < -7.2 and not given_up(t)]
+        found = [t for t in things if t.votes[cls] > max(0.6, 0.3 * t.votes.max()) and t.p[1] < -7.2
+                 and not given_up(t) and not is_other(t)]
         return sorted(found, key=lambda t: -t.number if self._vision.number else -t.votes[cls])
 
     def _things(self, but=None):
@@ -293,7 +303,7 @@ class Photographer:
             shot.p, shot.station = carried(shot.p, shot.station, station), station
             self._see(shot)
             # 何度も違う番号に読めた箱と、条件に入っているのに続けて撮れない箱は、あきらめる。番号は2眼で読んだ分も合わせる
-            if self._vision.number and shot.number + shot.thing.number - 0.3 * shot.failed < -1.5:
+            if self._vision.number and shot.number + shot.thing.number - 0.3 * shot.failed < WRONG_NUMBER:
                 shot.wrong = True
         if shot.over:
             return True
