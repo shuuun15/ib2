@@ -157,7 +157,7 @@ cd ~/platform_works/platform_docker/sample_tests && docker build -t ib2_user:0.1
 
 ## 4. 起動する
 
-ターミナルを4つ使います。ターミナル2〜4のコマンドは実行したままになり、ログが流れ続けます。閉じるとそのプロセスも止まるので、開いたままにしておきます。
+起動にはターミナルを4つ使います。6章でプログラムを動かすときは、そのログ用にもう1つ（ターミナル5）使います。ターミナル2〜4のコマンドは実行したままになり、ログが流れ続けます。閉じるとそのプロセスも止まるので、開いたままにしておきます。
 
 > **注意:** ROS マスターはターミナル2の GSE と一緒に起動します。ターミナル2を `Ctrl+C` で止めたり閉じたりするとマスターも止まり、ほかのすべてのプロセスが通信できなくなります。
 
@@ -245,6 +245,20 @@ GSE を使わずにコマンドで行うときは、同じ働きのサービス�
 docker exec ib2_simulator_rcjp2026 bash -c "source /opt/ros/noetic/setup.bash; source /home/nvidia/IB2/Int-Ball2_platform_simulator/devel/setup.bash; rosservice call /platform_manager/set_operation_type 'type: {type: 1}'; sleep 5; rosservice call /platform_manager/user_node \"{command: 1, user: 'user_node', launch: 'user_node.launch', image: 'ib2_user:0.1'}\"; sleep 8; rosservice call /platform_manager/user_logic '{command: 1, logic: {id: 1}}'"
 ```
 
+### ターミナル5: ユーザープログラムのログを見る
+
+ユーザープログラムのログはターミナル2〜4には出ません。User Container の「Start」を押したあと（コマンドで行ったときは、上のコマンドを実行したあと）に、新しいターミナルで次を実行します。`ib2_user` コンテナができる前に実行すると、エラーになって終わります。
+
+```bash
+docker logs -f ib2_user
+```
+
+3-4 で作ったサンプルのイメージは、このままではログが1行も出ません。Python が出力をすぐに書き出さず、ためておくためです。ログを見るときは、次を実行してイメージを作り直します。自分のイメージを作るときも、`Dockerfile` に `ENV PYTHONUNBUFFERED=1` を足してください。
+
+```bash
+printf 'FROM ib2_user:0.1\nENV PYTHONUNBUFFERED=1\n' | docker build -t ib2_user:0.1 -
+```
+
 > サンプルのプログラムは、採点を始めるサービス `/competition_start` を呼びません。そのため、ロボットが動いても採点ウィンドウの得点は増えません。
 
 ## 7. 終了する
@@ -255,7 +269,7 @@ docker exec ib2_simulator_rcjp2026 bash -c "source /opt/ros/noetic/setup.bash; s
    docker rm -f ib2_user
    ```
 
-2. ターミナル2〜4で、それぞれ `Ctrl+C` を押します。
+2. ターミナル2〜4で、それぞれ `Ctrl+C` を押します。ターミナル5は、ユーザーコンテナが止まると自然に終わります。
 3. ターミナル1で、コンテナを止めます。
 
    ```bash
@@ -279,7 +293,18 @@ docker exec ib2_simulator_rcjp2026 bash -c "source /opt/ros/noetic/setup.bash; s
 
 ## 付録: 起動を自動化するスクリプト
 
-4章の手順を1つのコマンドで行うスクリプトです。terminator の1つの窓を4つに分け、左に作業用のシェル、右に上から GSE、シミュレータ、採点のプロセスを出します。各ペインは前のプロセスが立ち上がるのを待ってから起動するので、起動の順番を気にする必要がありません。
+4章の手順を1つのコマンドで行うスクリプトです。terminator の1つの窓を5つに分け、左に上から作業用のシェルとユーザープログラムのログ、右に上から GSE、シミュレータ、採点のプロセスを出します。ログのペインは `ib2_user` コンテナができるまで待つので、操作は要りません。
+
+```text
+┌──────────────────────┬──────────────────┐
+│                      │ GSE              │
+│ 作業用のシェル       ├──────────────────┤
+│                      │ シミュレータ     │
+├──────────────────────┤                  │
+│ ユーザープログラムの ├──────────────────┤
+│ ログ                 │ 採点             │
+└──────────────────────┴──────────────────┘
+```各ペインは前のプロセスが立ち上がるのを待ってから起動するので、起動の順番を気にする必要がありません。
 
 | ファイル | 役割 |
 |---|---|
@@ -350,7 +375,7 @@ $ TEAM=test TRIAL=1 STAGE=1 /（スクリプトの場所）/scripts/pane.sh scor
 ```bash
 #!/bin/bash
 # RoboCup@Space 2026 の競技環境を、サンプル（ユーザープログラム）を動かす手前まで起動する。
-# Docker が止まっていれば起動し、terminator の1つの窓を4分割し、GSE・シミュレータ・採点・作業用シェルをそれぞれのペインで直接実行する。
+# Docker が止まっていれば起動し、terminator の1つの窓を5分割し、GSE・シミュレータ・採点・作業用シェル・ユーザープログラムのログをそれぞれのペインに出す。
 # 環境変数: RCJP_REPO（リポジトリの場所）, TEAM, TRIAL, STAGE（採点プログラムの引数）
 set -euo pipefail
 
@@ -419,12 +444,23 @@ else
       type = HPaned
       parent = window0
       ratio = 0.5
+    [[[left]]]
+      type = VPaned
+      parent = hp
+      order = 0
+      ratio = 0.5
     [[[t_work]]]
       type = Terminal
-      parent = hp
+      parent = left
       order = 0
       profile = default
       command = env PANE_ROLE=work $P
+    [[[t_log]]]
+      type = Terminal
+      parent = left
+      order = 1
+      profile = default
+      command = env PANE_ROLE=log $P
     [[[right]]]
       type = VPaned
       parent = hp
@@ -467,7 +503,7 @@ wait_for "Gazebo のサービス" "rosservice list | grep -q '^/gazebo/unpause_p
 rosexec "rosservice call /gazebo/unpause_physics" >/dev/null
 echo "OK: シミュレーション開始（unpause）"
 python3 -I "$(dirname "$0")/raise_terminator.py" >/dev/null 2>&1 || true
-echo "完了: ここまでが『サンプルを動かす手前』。GSE・シミュレータ・採点・作業用は terminator の4ペインに出ている"
+echo "完了: ここまでが『サンプルを動かす手前』。GSE・シミュレータ・採点・作業用・ログは terminator の5ペインに出ている"
 ```
 
 </details>
@@ -477,7 +513,7 @@ echo "完了: ここまでが『サンプルを動かす手前』。GSE・シミ
 
 ```bash
 #!/bin/bash
-# terminator の各ペインで動かすプロセス。使い方: [TEAM=.. TRIAL=.. STAGE=..] pane.sh gse|sim|score|work
+# terminator の各ペインで動かすプロセス。使い方: [TEAM=.. TRIAL=.. STAGE=..] pane.sh gse|sim|score|work|log
 # 前のプロセスが立ち上がるまで待ってから、コンテナ内で直接実行する。止まったあとにもう一度実行すれば再起動になる。
 C=ib2_simulator_rcjp2026
 TEAM="${TEAM:-test}"; TRIAL="${TRIAL:-1}"; STAGE="${STAGE:-1}"
@@ -512,7 +548,7 @@ hint() {
   esac
 }
 
-case "$role" in gse|sim|score|work) ;; *) echo "不明な role: $role"; exit 1 ;; esac
+case "$role" in gse|sim|score|work|log) ;; *) echo "不明な role: $role"; exit 1 ;; esac
 trap hint EXIT
 trap 'exit 130' INT  # 待っている間の Ctrl+C
 
@@ -542,6 +578,20 @@ case "$role" in
     title "作業（コンテナ内）"
     echo "ROS 読み込み済みのコンテナ内シェル。サンプルの起動や rostopic などはここで行う"
     run "$SRC; $SIM; exec bash" ;;
+  log)
+    title "ユーザープログラムのログ"
+    echo "ユーザーコンテナ ib2_user を待っています。User Container を Start すると、ここにログが出ます（Ctrl+C で中止）"
+    shown=
+    while true; do
+      # 作られただけで動いていないコンテナは飛ばす。起動し直されたら、もう一度出す
+      now=$(docker inspect -f '{{if ne .State.Status "created"}}{{.Id}} {{.State.StartedAt}}{{end}}' ib2_user 2>/dev/null)
+      if [ -n "$now" ] && [ "$now" != "$shown" ]; then
+        shown=$now
+        docker logs -f ib2_user
+        echo "--- ib2_user が止まりました。次の起動を待っています ---"
+      fi
+      sleep 1
+    done ;;
 esac
 ```
 
@@ -553,7 +603,7 @@ esac
 ```bash
 # terminator の各ペインで動くシェルの設定（start.sh が bash --rcfile で読み込む）。
 # 起動コマンドを履歴に入れてから実行するので、Ctrl+C などで止まったあとは「↑ → Enter」で再起動できる。
-# 環境変数: PANE_ROLE（gse|sim|score|work）, TEAM, TRIAL, STAGE
+# 環境変数: PANE_ROLE（gse|sim|score|work|log）, TEAM, TRIAL, STAGE
 [ -f ~/.bashrc ] && . ~/.bashrc
 
 printf -v PANE_CMD '%q %q' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pane.sh" "$PANE_ROLE"

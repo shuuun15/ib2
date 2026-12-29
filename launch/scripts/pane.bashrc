@@ -1,6 +1,6 @@
 # terminator の各ペインで動くシェルの設定（start.sh が bash --rcfile で読み込む）。
 # 起動コマンドを履歴に入れてから実行するので、Ctrl+C などで止まったあとは「↑ → Enter」で再起動できる。
-# 環境変数: PANE_ROLE（gse|sim|score|work）, TEAM, TRIAL, STAGE
+# 環境変数: PANE_ROLE（gse|sim|score|work|log）, TEAM, TRIAL, STAGE
 [ -f ~/.bashrc ] && . ~/.bashrc
 
 printf -v PANE_CMD '%q %q' "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pane.sh" "$PANE_ROLE"

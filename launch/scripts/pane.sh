@@ -1,5 +1,5 @@
 #!/bin/bash
-# terminator の各ペインで動かすプロセス。使い方: [TEAM=.. TRIAL=.. STAGE=..] pane.sh gse|sim|score|work
+# terminator の各ペインで動かすプロセス。使い方: [TEAM=.. TRIAL=.. STAGE=..] pane.sh gse|sim|score|work|log
 # 前のプロセスが立ち上がるまで待ってから、コンテナ内で直接実行する。止まったあとにもう一度実行すれば再起動になる。
 C=ib2_simulator_rcjp2026
 TEAM="${TEAM:-test}"; TRIAL="${TRIAL:-1}"; STAGE="${STAGE:-1}"
@@ -34,7 +34,7 @@ hint() {
   esac
 }
 
-case "$role" in gse|sim|score|work) ;; *) echo "不明な role: $role"; exit 1 ;; esac
+case "$role" in gse|sim|score|work|log) ;; *) echo "不明な role: $role"; exit 1 ;; esac
 trap hint EXIT
 trap 'exit 130' INT  # 待っている間の Ctrl+C
 
@@ -64,4 +64,18 @@ case "$role" in
     title "作業（コンテナ内）"
     echo "ROS 読み込み済みのコンテナ内シェル。サンプルの起動や rostopic などはここで行う"
     run "$SRC; $SIM; exec bash" ;;
+  log)
+    title "ユーザープログラムのログ"
+    echo "ユーザーコンテナ ib2_user を待っています。User Container を Start すると、ここにログが出ます（Ctrl+C で中止）"
+    shown=
+    while true; do
+      # 作られただけで動いていないコンテナは飛ばす。起動し直されたら、もう一度出す
+      now=$(docker inspect -f '{{if ne .State.Status "created"}}{{.Id}} {{.State.StartedAt}}{{end}}' ib2_user 2>/dev/null)
+      if [ -n "$now" ] && [ "$now" != "$shown" ]; then
+        shown=$now
+        docker logs -f ib2_user
+        echo "--- ib2_user が止まりました。次の起動を待っています ---"
+      fi
+      sleep 1
+    done ;;
 esac

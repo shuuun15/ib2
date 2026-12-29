@@ -1,6 +1,6 @@
 #!/bin/bash
 # RoboCup@Space 2026 の競技環境を、サンプル（ユーザープログラム）を動かす手前まで起動する。
-# Docker が止まっていれば起動し、terminator の1つの窓を4分割し、GSE・シミュレータ・採点・作業用シェルをそれぞれのペインで直接実行する。
+# Docker が止まっていれば起動し、terminator の1つの窓を5分割し、GSE・シミュレータ・採点・作業用シェル・ユーザープログラムのログをそれぞれのペインに出す。
 # 環境変数: RCJP_REPO（リポジトリの場所）, TEAM, TRIAL, STAGE（採点プログラムの引数）
 set -euo pipefail
 
@@ -69,12 +69,23 @@ else
       type = HPaned
       parent = window0
       ratio = 0.5
+    [[[left]]]
+      type = VPaned
+      parent = hp
+      order = 0
+      ratio = 0.5
     [[[t_work]]]
       type = Terminal
-      parent = hp
+      parent = left
       order = 0
       profile = default
       command = env PANE_ROLE=work $P
+    [[[t_log]]]
+      type = Terminal
+      parent = left
+      order = 1
+      profile = default
+      command = env PANE_ROLE=log $P
     [[[right]]]
       type = VPaned
       parent = hp
@@ -117,4 +128,4 @@ wait_for "Gazebo のサービス" "rosservice list | grep -q '^/gazebo/unpause_p
 rosexec "rosservice call /gazebo/unpause_physics" >/dev/null
 echo "OK: シミュレーション開始（unpause）"
 python3 -I "$(dirname "$0")/raise_terminator.py" >/dev/null 2>&1 || true
-echo "完了: ここまでが『サンプルを動かす手前』。GSE・シミュレータ・採点・作業用は terminator の4ペインに出ている"
+echo "完了: ここまでが『サンプルを動かす手前』。GSE・シミュレータ・採点・作業用・ログは terminator の5ペインに出ている"
