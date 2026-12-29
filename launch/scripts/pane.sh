@@ -65,7 +65,6 @@ case "$role" in
     run "$SRC; $SIM; exec bash" ;;
   log)
     title "ユーザープログラムのログ"
-    echo "ユーザーコンテナ ib2_user を待っています。User Container を Start すると、ここにログが出ます（Ctrl+C で中止）"
     shown=
     while true; do
       # 作られただけで動いていないコンテナは飛ばす。起動し直されたら、もう一度出す
@@ -73,7 +72,6 @@ case "$role" in
       if [ -n "$now" ] && [ "$now" != "$shown" ]; then
         shown=$now
         docker logs -f ib2_user
-        echo "--- ib2_user が止まりました。次の起動を待っています ---"
       fi
       sleep 1
     done ;;
