@@ -36,7 +36,7 @@ fi
 echo "OK: Docker"
 
 for img in ib2_simulator_rcjp2026:latest ib2_user:0.1; do
-  docker image inspect "$img" >/dev/null 2>&1 || die "イメージがない: $img（oneliners.md の0章でビルドする）"
+  docker image inspect "$img" >/dev/null 2>&1 || die "イメージがない: $img（手順書の3章でビルドする）"
 done
 if [ "$(docker inspect -f '{{.State.Running}}' ib2_simulator 2>/dev/null)" = true ]; then
   die "JAXA の ib2_simulator が動いている。ホストのネットワークを共有するため、先に docker stop ib2_simulator する"
