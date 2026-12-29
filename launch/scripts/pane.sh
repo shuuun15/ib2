@@ -62,7 +62,6 @@ case "$role" in
     kill "$waiter" 2>/dev/null ;;
   work)
     title "作業（コンテナ内）"
-    echo "ROS 読み込み済みのコンテナ内シェル。サンプルの起動や rostopic などはここで行う"
     run "$SRC; $SIM; exec bash" ;;
   log)
     title "ユーザープログラムのログ"
