@@ -17,8 +17,8 @@ RoboCup@Space 2026 で Int-Ball2 を動かすプログラムと、提出用の D
 |---|---|
 | `docs/SETUP.md` | シミュレータの準備からプログラムを動かすまでの手順 |
 | `compose.yaml`、`.env`、`docker/` | イメージの作り方と設定 |
-| `src/rcjp_mission/launch/` | 起動の設定。本体と見張りの2つのノードを起動する |
-| `src/rcjp_mission/scripts/` | 本体のノード（`mission_node.py`）と、本体が落ちたときに機体を止める見張り（`guard_node.py`） |
+| `src/rcjp_mission/launch/` | 起動の設定。本体、中継、見張りの3つのノードを起動する |
+| `src/rcjp_mission/scripts/` | 本体のノード（`mission_node.py`）、時刻と TF を束ねて本体に渡す中継（`relay_node.py`）、本体が落ちたときに機体を止める見張り（`guard_node.py`） |
 | `src/rcjp_mission/src/rcjp_mission/` | 競技の手順、回避、撮影、画像の認識、機体の制御 |
 | `src/rcjp_mission/data/` | 画像認識モデル（`objects.onnx`、`digits.onnx`）と、船内の壁のデータ（`wall.npy`、`clear.npz`） |
 | `src/msgs/` | 通信に使うメッセージとサービスの定義（`ib2_msgs`、`platform_msgs`、`score_manager`） |

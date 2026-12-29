@@ -151,6 +151,7 @@ FRESH = 6.0                   # 人のまわりで「何もない」を信じる
 OWN_BALL = 0.24               # 機体のまわりで、カメラに写らなくても空いているとみなす半径 [m]
 UNSEEN_KEEP = 0.12            # まだ見ていない所から離す距離 [m]
 DOCK_SIDE = -4.0              # これよりドック側には、人も物も来ない。遠い壁の手前に測り違いの点が浮くので、物とみなさない
+AT_ONCE = 0.9                 # カメラからこれより近い物は、1枚に写っただけで物とみなす [m]。すぐ横を通りすぎる物は、1枚にしか写らないことがある
 BACK, AHEAD = 0.8, 3.4        # 経路の計算に使う範囲。機体の後ろと前 [m]
 
 
@@ -172,6 +173,8 @@ class SpaceMap:
         self.people = Persons(wall_distance)
         self.now = now
         self.points, self.owner, self.hits = np.zeros((0, 3)), np.zeros(0, int), np.zeros(0)      # 物の点、だれの体か、見えた回数
+        self.once = np.zeros(0)                              # 2枚目を待つ点なら、写った時刻。ほかは -inf
+        self._empty = True                                   # まだ1枚も見ていないか
         self._station = None                                 # 物の点と宇宙飛行士の位置が、いつのきぼうの姿勢に合わせてあるか
         self.offset = np.zeros(3)                            # 見えた物の位置のずれ（壁の見え方から求める）
         self.noise = 0.25                                    # 2眼の誤差 [画素]
@@ -183,7 +186,7 @@ class SpaceMap:
         """帰りに使う新しい地図。見えた物だけを引きつぐ。帰りの始めは、撮った物が機体の真横にあって写らないため。
         人は自分でも動くので、見直す"""
         out, k = SpaceMap(p, now), self.owner < 0
-        out.points, out.owner, out.hits, out._station = self.points[k], self.owner[k], self.hits[k], self._station
+        out.points, out.owner, out.hits, out.once, out._station = self.points[k], self.owner[k], self.hits[k], self.once[k], self._station
         return out
 
     # --- 見えたものを入れる ---
@@ -209,7 +212,8 @@ class SpaceMap:
         self._track(view)
         self._clear(view, origin, now)
         thing = (d > 0.05 + 3 * self._error(z) * slant) & INSIDE[c] & (q[:, 1] < DOCK_SIDE)
-        self._store(q[thing], now)
+        self._store(q[thing], (z[thing] < AT_ONCE) | self._empty, now)
+        self._empty = False
 
     def _error(self, z):
         return z * z * self.noise / DEPTH_FACTOR             # 奥行きの誤差 [m]
@@ -247,12 +251,12 @@ class SpaceMap:
             dz, ok, i, j = self._project(view, origin, self.points)
             self.hits = np.where(ok & (z[i, j] - dz > 2.5 * self._error(z[i, j]) + 0.05), self.hits - 1.5, self.hits)
             k = self.hits > 0
-            self.points, self.owner, self.hits = self.points[k], self.owner[k], self.hits[k]
+            self.points, self.owner, self.hits, self.once = self.points[k], self.owner[k], self.hits[k], self.once[k]
         dz, ok, i, j = self._project(view, origin, CELLS)
         self.known[ok & (self.known < 1e8) & (dz < 2.8) & (z[i, j] - dz > 1.5 * self._error(z[i, j]) + 0.02)] = now
 
-    def _store(self, q, now):
-        """物の点を足す。3.5 cm より細かい重なりは1つにまとめ、見えた回数を足す"""
+    def _store(self, q, sure, now):
+        """物の点 q を足す。3.5 cm より細かい重なりは1つにまとめ、見えた回数を足す。sure は、1枚で物とみなす点か"""
         owner = np.full(len(q), -1)
         centers = self.people.centers(now)
         if centers and len(q):
@@ -262,10 +266,20 @@ class SpaceMap:
         points = np.concatenate([q, self.points])
         owner = np.concatenate([owner, self.owner])
         hits = np.concatenate([np.ones(len(q)), self.hits])
+        once = np.concatenate([np.where(sure, -np.inf, now), self.once])
         key = np.round((points - LOW) / 0.035).astype(int) @ np.array([10 ** 6, 10 ** 3, 1])
         _, first, inverse = np.unique(key, return_index=True, return_inverse=True)
         self.points, self.owner = points[first], owner[first]
         self.hits = np.minimum(np.bincount(inverse.ravel(), hits), 6)
+        self.once = self._merged(once, inverse.ravel(), len(first))
+
+    @staticmethod
+    def _merged(once, group, n):
+        """点を n 個の組にまとめたときの once。写った時刻の違う点が混じる組は、2枚以上に写っている"""
+        low, high = np.full(n, np.inf), np.full(n, -np.inf)
+        np.minimum.at(low, group, once)
+        np.maximum.at(high, group, once)
+        return np.where(low < high, -np.inf, low)
 
     # --- 経路の計算に使う ---
 
@@ -281,7 +295,11 @@ class SpaceMap:
         i = np.floor((self.points - LOW) / CELL).astype(int)
         k = ((i >= 0) & (i < SHAPE)).all(1) & (i[:, 1] >= self.first) & (i[:, 1] < self.last)
         c, points, hits, body = i[k] @ STRIDE - w.start, self.points[k], self.hits[k], (self.owner[k] >= 0) * 1.0
-        filled = np.bincount(c, hits, minlength=n) >= 2      # 2回以上見えた所だけを物とみなす
+        # 2点以上ある所を物とみなす。2眼は、天井の手すりなどを1枚だけ手前に測り違えることがあるので、離れて現れた遠い所は
+        # 2枚目を待つ。近い所、確かな物の隣（輪郭）、片道の最初の1枚（待つと、何もないとして通路を選ぶ）は待たない
+        filled = np.bincount(c, hits, minlength=n) >= 2
+        sure = filled & np.isneginf(self._merged(self.once[k], c, n))
+        filled &= ndimage.binary_dilation(sure.reshape(-1, NX, NX), np.ones((3, 3, 3))).ravel()
         if filled.any():
             count = np.maximum(np.bincount(c, minlength=n), 1)
             near = self._nearest(filled)

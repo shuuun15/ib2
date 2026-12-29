@@ -11,11 +11,13 @@
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>ib2_msgs</exec_depend>
   <exec_depend>platform_msgs</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
   <exec_depend>rospy</exec_depend>
   <exec_depend>score_manager</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>std_srvs</exec_depend>
+  <exec_depend>tf2_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <!-- numpy、scipy、opencv、onnxruntime は版をそろえるため、docker/Dockerfile で入れる -->
 </package>

@@ -20,6 +20,7 @@ FIXED = {
 EXTENT = {"laptop": 0.32, "tape": 0.10, "coke": 0.16, "ctb": 0.43, "astrobee": 0.25, "astronaut": 0.90}
 
 GAP = 0.10                    # 物との間に残す隙間 [m]。覚えた位置の誤差（ふつう 0.1 m、ノートPCで 0.2 m まで）を見込む
+ROOMY = 0.10                  # 帰り始めは、GAP のほかにこれだけ離れた道を選ぶ [m]。飛んでいる約7秒のあいだに、物との間が 6 cm ほど縮む
 ASIDE = 0.45                  # 撮りに行くときは、小さい物でも中心からこれだけ離す [m]。すぐ横を通ると、カメラを向けるのが追いつかない
 WALL_KEEP = 0.20              # 飛ぶ線を壁から離す距離 [m]（機体の中心から）
 NEAR = 0.58                   # これより近い撮影位置は、なるべく避ける [m]
@@ -163,17 +164,26 @@ class Paths:
         return out
 
     def way_out(self, p, v, line, y):
-        """位置 p、速度 v から、奥行き y の面のどこかへまっすぐ向かい、手前の line をいちばん早く越える点。よい点がなければ None"""
+        """位置 p、速度 v から、奥行き y の面のどこかへまっすぐ向かい、手前の line を早く越える点。よい点がなければ None
+
+        物との間に ROOMY の余裕がない道は、足りない分に応じて、最大 1 秒遅いとみなす
+        """
         q = np.stack(np.meshgrid(np.arange(10.3, 11.61, 0.1), [y], np.arange(4.3, 5.61, 0.1), indexing="ij"), -1).reshape(-1, 3)
         path = np.concatenate([np.broadcast_to(p, (1,) + q.shape), course(p, v, q)])
         seconds = 0.5 * (path[..., 1] > line).argmax(0) + 0.3 * distance(q, [10.936, y, 4.90])
-        ok = self.lack_along(path, q) <= 1e-6
+        ok, tight = self.lack_along(path, q) <= 1e-6, np.zeros(len(q))
+        for c, r in self.balls:               # 始めから近い物は、それ以上近づかなければよい。向かう点が近い道は、許さない
+            near, start = distance(path, c).min(0), distance(p, c)
+            ok &= near >= min(r, start - 0.02)
+            tight = np.maximum(tight, np.minimum(r + ROOMY, start) - near)
+        seconds = seconds + np.minimum(1.0, tight / ROOMY)
         return q[np.where(ok, seconds, np.inf).argmin()] if ok.any() else None
 
     def spots(self, target, reach):
         """target を撮れる位置の候補（位置、正面の向き、好ましくなさ [s]）。距離は reach 以内。
 
-        すぐ前を物にふさがれて候補がないときは、物との隙間を詰める。それでもなければ、いちばん近くまで行ける所を返す。
+        天井に着いた物は、見上げる角度を急にして、近さを保つ。すぐ前を物にふさがれて候補がないときは、物との隙間を詰める。
+        それでもなければ、いちばん近くまで行ける所を返す。
         """
         q = self.room.points
         gap = np.full(len(q), np.inf)
@@ -182,7 +192,8 @@ class Paths:
         d = np.asarray(target, float) - q
         r = np.linalg.norm(d, axis=1)
         tilt = abs(np.degrees(np.arcsin(np.clip(d[:, 2] / np.maximum(r, 1e-6), -1, 1))))
-        for gap_lost, steep, far in ((0, 35, reach), (0, 45, reach), (0, 50, 0.90), (GAP / 2, 50, 0.90), (GAP, 50, 0.90)):
+        for gap_lost, steep, far in ((0, 35, reach), (0, 45, reach), (0, 65, reach), (0, 50, 0.90), (GAP / 2, 50, 0.90),
+                                     (GAP, 50, 0.90)):
             k = np.flatnonzero((gap > -gap_lost) & (r > 0.3) & (r <= far) & (tilt <= steep))
             if len(k):
                 break

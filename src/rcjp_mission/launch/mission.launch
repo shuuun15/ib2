@@ -1,6 +1,11 @@
 <?xml version="1.0"?>
 <launch>
-  <node name="rcjp_mission" pkg="rcjp_mission" type="mission_node.py" output="screen" />
+  <node name="rcjp_mission" pkg="rcjp_mission" type="mission_node.py" output="screen">
+    <remap from="/clock" to="/rcjp/clock" />
+    <remap from="/tf" to="/rcjp/tf" />
+  </node>
+  <!-- 時刻と TF を束ねて本体に渡す。落ちると本体の時刻が止まるので、すぐ起動し直す -->
+  <node name="rcjp_relay" pkg="rcjp_mission" type="relay_node.py" output="screen" respawn="true" />
   <!-- 本体が落ちたときに機体を止める見張り。本体とは別のプログラムとして動かす -->
   <node name="rcjp_guard" pkg="rcjp_mission" type="guard_node.py" output="screen" respawn="true" />
 </launch>
