@@ -1,0 +1,137 @@
+#!/bin/bash
+# RoboCup@Space 2026 のシミュレータで、配置の作成から結果の確認までを行う。手順書は同じフォルダの README.md
+set -u
+run=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); tools=$run/tools; stages=$run/stages; results=$run/results; py=$run/.venv/bin/python
+# 公式のリポジトリ。指定がなければ、このフォルダの隣か、ホームの下を使う
+REPO=${RCJP_REPO:-$run/../int-ball2_simulator/rcjp_space_2026}; [ -d "$REPO" ] || REPO=${RCJP_REPO:-$HOME/int-ball2_simulator/rcjp_space_2026}
+[ -d "$REPO" ] && REPO=$(cd "$REPO" && pwd); export RCJP_REPO=$REPO
+state=${XDG_RUNTIME_DIR:-/tmp}/ib2run.state          # 起動した設定と、実行したかどうか（例: 3_1 ready）
+SIM=ib2_simulator_rcjp2026; IMAGE=ib2_team:01
+ENV_DOC="main ブランチの launch/SETUP.md の3章"; IMAGE_DOC="ercup2026 ブランチの docs/SETUP.md の4章"
+
+usage() {
+  cat <<'U'
+使い方: ./ib2 <コマンド>
+  setup        最初の1回だけ。配置を作る Python の環境と、データを用意する
+  check        必要なものがそろっているかを確かめる
+  make         6設定の配置を作る（3_1 4_1 3_2 4_2 3_3 4_3）
+  start 3_1    その設定で起動する。Gazebo の画面も残すときは start 3_1 --gui
+  run          起動した設定で競技プログラムを動かし、結果を出す
+  stop         全部止めて、窓を閉じる
+  clean        作った配置と結果を消す（一覧を見てから決められる）
+U
+}
+ng() { echo "NG: $*" >&2; exit 1; }
+running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -xE "$SIM|ib2_user|ib2_simulator"; }
+celsius() { local z; for z in /sys/class/thermal/thermal_zone*; do [ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] && echo $(($(cat "$z/temp") / 1000)) && return; done; echo '?'; }
+
+setup() {
+  mkdir -p "$run/data" "$run/models"
+  if [ ! -x "$py" ]; then python3 -m venv "$run/.venv" || ng "Python の環境を作れない。sudo apt install python3-venv のあと、もう一度 ./ib2 setup"; fi
+  "$run/.venv/bin/pip" install -q --disable-pip-version-check -r "$tools/requirements.txt" || ng "ライブラリを入れられない。ネットワークを確かめて、もう一度 ./ib2 setup"
+  if [ ! -s "$run/data/jpm.dae" ]; then              # 船内モデルは、シミュレータのイメージから取り出す
+    docker run --rm --network none --entrypoint cat $SIM:latest /home/nvidia/IB2/Int-Ball2_platform_simulator/src/platform_sim/description/media/meshes/iss/jpm.dae >"$run/data/jpm.dae.tmp" \
+      && [ -s "$run/data/jpm.dae.tmp" ] && mv "$run/data/jpm.dae.tmp" "$run/data/jpm.dae" || { rm -f "$run/data/jpm.dae.tmp"; ng "船内データを取り出せない。イメージ $SIM:latest を確かめる（$ENV_DOC）"; }
+  fi
+  check
+}
+
+check() {
+  local bad=0
+  item() { if eval "$2" >/dev/null 2>&1; then echo "OK: $1"; else echo "NG: $1 → $3"; bad=1; fi; }
+  item "Docker" "docker info" "sudo systemctl start docker"
+  item "競技環境のイメージ" "docker image inspect $SIM:latest" "$ENV_DOC で作る"
+  item "サンプルのイメージ" "docker image inspect ib2_user:0.1" "$ENV_DOC で作る"
+  item "競技プログラムのイメージ（$IMAGE）" "docker image inspect $IMAGE" "$IMAGE_DOC で作る"
+  item "公式のリポジトリ" "[ -d '$REPO' ]" "$REPO に置くか、RCJP_REPO で場所を指定する"
+  item "画面" "[ -n '${DISPLAY:-}' ]" "この PC の画面のターミナルで打つ"
+  item "terminator と tmux" "command -v terminator && command -v tmux" "sudo apt install terminator tmux"
+  item "配置を作る Python" "'$py' -c 'import numpy, scipy, trimesh, yaml, collada, cv2'" "./ib2 setup"
+  item "船内データ" "[ -s '$run/data/jpm.dae' ]" "./ib2 setup"
+  local m; for m in Analog_Camera HeavyDuty_Flashlight; do      # なくても飛ばせる
+    [ -d "$run/models/$m" ] || echo "    3Dモデル $m がない。配置には使わない（入れ方は、main ブランチの launch/SETUP.md の4章）"
+  done
+  echo "    CPU $(celsius)℃（45℃以上なら、start が冷えるまで待つ）"
+  [ -n "$(running)" ] && echo "    動いているコンテナ: $(running | tr '\n' ' ')（使い終わっていれば ./ib2 stop）"
+  [ $bad = 0 ] && echo "すべてそろっている"
+  return $bad
+}
+
+make_stages() {
+  [ -x "$py" ] && [ -s "$run/data/jpm.dae" ] || ng "準備がまだ。先に ./ib2 setup"
+  # 撮影できる位置の計算には、飛ばす版と同じ競技プログラムを使う。イメージから毎回取り出す
+  local code=$run/data/code; rm -rf "$code"; mkdir -p "$code"
+  docker run --rm --network none --entrypoint tar $IMAGE -C /catkin_ws/src/rcjp_mission -c --exclude='*.onnx' src data | tar -x -C "$code" \
+    && [ -s "$code/src/rcjp_mission/spots.py" ] || ng "競技プログラムを取り出せない。イメージ $IMAGE を確かめる（$IMAGE_DOC）"
+  local new=$stages/.new old; rm -rf "$new"; mkdir -p "$new"
+  echo "飛ばせる配置かを確かめながら、6つ作る"            # 3つのステージを順に回すので、3_1〜3_3 と 4_1〜4_3 になる
+  RCJP_CODE=$code/src "$py" "$tools/new_stage.py" --out "$new" --count 6 | sed -un 's/.*合格: .*competition_\([0-9]*_[0-9]\)\.yaml.*/  \1 合格/p'
+  [ "${PIPESTATUS[0]}" = 0 ] || ng "配置を作れなかった（前の配置はそのまま）。もう一度 ./ib2 make"    # 6つともできてから入れ替える
+  if compgen -G "$stages/*.yaml" >/dev/null; then
+    old=$stages/old/$(date +%m%d_%H%M%S); mkdir -p "$old"; mv "$stages"/*.yaml "$old/"; echo "前の配置は stages/old/ に移した"
+  fi
+  mv "$new"/*.yaml "$stages/"; rmdir "$new"
+  "$py" - "$stages" <<'P'
+import glob, sys, yaml
+print("設定  撮る対象                       ダミー                          人")
+for f in sorted(glob.glob(sys.argv[1] + "/competition_*.yaml"), key=lambda f: (f[-6], f)):
+    c = yaml.safe_load(open(f))["competition"]
+    print("%-5s %-30s %-31s %d人" % (f.split("competition_")[1][:-5], c["fixed_object_name"] + " + " + c["portable_object_name"],
+                                     ", ".join(c["dummy_objects"]), sum(1 for v in c["human_assignments"].values() if v)))
+P
+  echo "次は ./ib2 start 3_1"
+}
+
+start() {
+  local id=${1:-} gui=0; [ "${2:-}" = --gui ] && gui=1
+  [[ $id =~ ^([1-9][0-9]*)_([123])$ ]] || ng "設定の番号を付ける。例: ./ib2 start 3_1"
+  local trial=${BASH_REMATCH[1]} stage=${BASH_REMATCH[2]}
+  [ -z "$(running)" ] || ng "もう動いている（$(running | tr '\n' ' ')）。先に ./ib2 stop"
+  local add=()
+  if [ "$trial" -le 2 ]; then [ -f "$REPO/score_manager/config/competition_$id.yaml" ] || ng "公式の配置 $id がない"
+  else [ -f "$stages/competition_$id.yaml" ] || ng "配置 $id がない。先に ./ib2 make"; add=(EXTRA="$stages" MODELS="$run/models"); fi
+  rm -f "$state"; echo "設定 $id で起動する。冷えるのを待つので、2分以上かかる"
+  env "${add[@]}" TRIAL="$trial" STAGE="$stage" GUI=$gui "$tools/start.sh" || ng "起動できなかった。./ib2 stop のあと、もう一度 ./ib2 start $id"
+  echo "$id ready" >"$state"; echo "次は、左上の「飛行の経過」の枠で ./ib2 run"
+}
+
+run_mission() {
+  local id did out; read -r id did 2>/dev/null <"$state" || ng "起動していない。先に ./ib2 start 3_1"
+  running | grep -qx $SIM || ng "シミュレータが動いていない。./ib2 stop のあと ./ib2 start $id"
+  [ "$did" = ready ] || ng "この起動ではもう実行した。./ib2 stop のあと ./ib2 start $id"
+  echo "$id done" >"$state"
+  IMAGE=$IMAGE "$tools/run_mission.sh" "t${id%_*}_s${id#*_}"
+  out=$(ls -dt "$results"/*_t"${id%_*}"_s"${id#*_}" 2>/dev/null | head -n 1)
+  [ -n "$out" ] && { echo; echo "---- 結果のまとめ ----"; python3 -I "$tools/result.py" "$out"; echo "記録: $out"; }
+  echo "次は ./ib2 stop"
+}
+
+stop() {
+  "$tools/stop.sh"; rm -f "$state"
+  [ -z "$(running)" ] || ng "まだ動いている: $(running | tr '\n' ' ')。もう一度 ./ib2 stop"
+  echo "止めた。窓を閉じる"
+  pkill -f 'terminator .*rcjp-terminator-run\.conf'   # このコマンドで開いた窓だけ
+  return 0
+}
+
+clean() {
+  [ -z "$(running)" ] || ng "動いている間は消せない。先に ./ib2 stop"
+  local list; list=$(find "$stages" "$results" -mindepth 1 -maxdepth 1 2>/dev/null | sort)
+  [ -n "$list" ] || { echo "消すものはない"; return 0; }
+  echo "次のものを消す:"; xargs -d '\n' du -sh <<<"$list" | sed "s#$run/#  #"
+  local a; read -r -p "消してよければ y: " a
+  [ "$a" = y ] || { echo "何も消していない"; return 0; }
+  find "$stages" "$results" -mindepth 1 -delete 2>/dev/null; echo "消した"
+}
+
+case "${1:-}" in
+  setup) setup ;;
+  check) check ;;
+  make) make_stages ;;
+  start) shift; start "$@" ;;
+  run) run_mission ;;
+  stop) stop ;;
+  clean) clean ;;
+  ''|-h|--help|help) usage ;;
+  *) usage; ng "知らないコマンド: $1" ;;
+esac

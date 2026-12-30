@@ -1,0 +1,16 @@
+# 未知の物体（競技プログラムが学習していない物）。new_stage.py が、公式の rules.yaml に重ねて使う。
+# 本番と同じ物、同じ位置とは限らない。
+
+# 未知として数える物の名前。coke は公式の部品なので、位置とモデルは公式の rules.yaml のものを使う
+unknown: [camera, flashlight, coke]
+
+# 公式の rules.yaml に足す物。書き方は公式の portable_objects と同じ。同じ名前が公式にあれば、公式の定義を使う
+portable_objects:
+  camera:                                  # 公式リポジトリの履歴（2dc8dba）にあった形。位置と向きは自分で決めた
+    position: [10.5, -9.8, 4.6]
+    rotation: [0.4, 0.3, 1.0]
+    model_folder: "Analog_Camera/Camara_Analogica.obj"
+  flashlight:                              # Google Scanned Objects（CC BY 4.0）の形。位置と向きは自分で決めた
+    position: [11.4, -8.6, 5.2]
+    rotation: [1.2, 0.2, 0.7]
+    model_folder: "HeavyDuty_Flashlight/meshes/model.obj"

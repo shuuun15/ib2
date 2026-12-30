@@ -1,0 +1,7 @@
+# 大きいデータと、使うたびに変わるもの。Git には入れない
+/data/
+/models/
+/.venv/
+/stages/
+/results/
+__pycache__/
