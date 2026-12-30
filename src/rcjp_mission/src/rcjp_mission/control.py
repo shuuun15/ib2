@@ -1,6 +1,15 @@
 """位置と向きの計算と、自前の制御。ROS に依存しない。"""
 import numpy as np
 
+
+class RobotError(Exception):
+    """機体を動かせない。"""
+
+
+class Stopped(Exception):
+    """停止を頼まれた。"""
+
+
 # ===== 位置と向きの計算 =====
 # 座標は2つある。採点と経路の計算は iss_body、機体の制御は dock_body（ドックが原点、+x が点検エリアの方向）を使う。
 # 四元数はすべて x, y, z, w の順。

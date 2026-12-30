@@ -18,6 +18,8 @@ def plain(x):
         return plain(x.tolist())                             # 0次元の配列は、リストではなく数になる
     if isinstance(x, (list, tuple)):
         return [plain(v) for v in x]
+    if isinstance(x, dict):
+        return {k: plain(v) for k, v in x.items()}
     if isinstance(x, (bool, np.bool_)):
         return bool(x)
     if isinstance(x, (float, np.floating)):
@@ -36,7 +38,7 @@ class Record:
 
     def __call__(self, kind, **values):
         line = {"kind": kind, "clock": round(self._clock(), 3), **{k: plain(v) for k, v in values.items()}}
-        self._file.write(json.dumps(line, ensure_ascii=False) + "\n")
+        self._file.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")      # 書けない値があっても、競技は止めない
 
 
 # ===== 競技の手順 =====

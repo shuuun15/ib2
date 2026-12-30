@@ -164,6 +164,11 @@ def wall_gap(q):
     return _wall.query(q)[0]
 
 
+def nearest_wall(q):
+    """いちばん近い壁の点"""
+    return _wall.data[_wall.query(q)[1]]
+
+
 def cell(q):
     return np.clip(((q - LOW) / CELL).astype(int), 0, SHAPE - 1) @ STRIDE
 

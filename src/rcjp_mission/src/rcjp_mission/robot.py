@@ -34,7 +34,9 @@ from rcjp_mission.control import (
     PASSING,
     Pilot,
     pose,
+    RobotError,
     stereo_facing,
+    Stopped,
     toward,
     turn_frame,
 )
@@ -45,14 +47,6 @@ BUMP = 0.15                             # 目標からこれよりずれたら�
 SILENCE = 0.5                           # 航法か力の指令がこれだけ途切れたら、止まったとみなす [s]
 FRAME_LIMIT = np.array([12.0, 3.0, 3.0])      # dock_body での位置が、これより外なら誤った値とみなす [m]
 MOVING = ("body", "iss_body")           # 動くのに、/tf_static にも入っている frame
-
-
-class RobotError(Exception):
-    """機体を動かせない。"""
-
-
-class Stopped(Exception):
-    """停止を頼まれた。"""
 
 
 def xyz(v):

@@ -12,6 +12,7 @@ from rcjp_mission.camera import (
     ASTRONAUT,
     CLASSES,
     RIGHT_CAMERA,
+    UNTRAINED,
     View,
     Yolo,
     astronaut_center,
@@ -22,15 +23,13 @@ from rcjp_mission.camera import (
     number_score,
 )
 from rcjp_mission.control import carried
+from rcjp_mission.floating import blobs, Floats
 from rcjp_mission.world import DATA, wall_distance
 
 # ===== 撮影対象の位置を覚える =====
 
-RADIUS = {"laptop": 0.22, "tape": 0.10, "coke": 0.14, "ctb": 0.33, "astrobee": 0.20, "astronaut": 0.60}
+RADIUS = {"laptop": 0.22, "tape": 0.10, "ctb": 0.33, "astrobee": 0.20, "astronaut": 0.60, "unknown": 0.20}
 FADE = 20.0                   # 古い観測ほど軽くする時間 [s]
-# コーラ缶だけは、宇宙空間に対しても天井（-z）へ流れ、触れると止まる。速さは飛行16回のうち14回で 17〜20 mm/s、2回は約 9.5 mm/s。
-# 遅いときは天井側へ行きすぎて見積もるが、撮影位置が遠くなるより安全。REST は、止まったときの壁から中心まで [m]
-RISING, RISE, REST = "coke", 0.017, 0.12
 
 
 class Thing:
@@ -50,17 +49,15 @@ class Thing:
 
 class Objects:
     def __init__(self):
-        self.things, self._station, self._stamp = [], None, None
+        self.things, self._station = [], None
+        self.floats = Floats()                               # 学習していない物の候補
 
-    def carry(self, station, stamp=None):
-        """覚えた物を、stamp までに船内で流れた分だけ動かす。見ていない物も流れるため。station は今の姿勢（Robot.station）"""
-        rise = RISE * max(stamp - self._stamp, 0.0) if None not in (stamp, self._stamp) else 0.0
+    def carry(self, station):
+        """覚えた物を、船内で流れた分だけ動かす。見ていない物も流れるため。station は今の姿勢（Robot.station）"""
         for t in self.things:
             t.p = carried(t.p, self._station, station)
-            if CLASSES[t.cls] == RISING:
-                p = t.p - [0, 0, rise]
-                t.p = p if wall_distance(p) > REST else t.p
-        self._station, self._stamp = station, stamp
+        self.floats.carry(self._station, station)
+        self._station = station
 
     def add(self, cls, conf, p, distance, stamp, cut=False):
         """見えた物を覚える。cut は、画面の端で切れているか。すぐそばの物は端だけが写り、枠の中心が物の中心から
@@ -135,7 +132,7 @@ class Vision:
 
     def __init__(self, cameras, body_at, station):
         self.cameras, self._body_at, self._station = cameras, body_at, station
-        self.find = Yolo(os.path.join(DATA, "objects.onnx"))
+        self.find = Yolo(os.path.join(DATA, "objects.onnx"), ignore=(UNTRAINED,))
         self._digits = Yolo(os.path.join(DATA, "digits.onnx"), conf=0.4)
         self.view, self.objects, self.number = None, Objects(), None
         self.seconds = collections.deque(maxlen=400)         # 1回にかかった実時間
@@ -176,7 +173,7 @@ class Vision:
         body = self._body_at(stamp)
         if body is None:
             return
-        self.objects.carry(self._station(), stamp)
+        self.objects.carry(self._station())
         camera, z = body @ RIGHT_CAMERA, depth(right, left)
         found, people, parts = self.find(right), [], []
         cut = [d for d in found if d.cls == ASTRONAUT and d.cut]
@@ -192,3 +189,4 @@ class Vision:
                 if d.name == "ctb" and distance < 3.3 and not d.cut:
                     t.number += self.read(right, d.box)
         self.view = View.from_depth(stamp, body, z, people, parts)
+        self.objects.floats.add(blobs(z, camera), [(d.box, d.conf) for d in found], camera, stamp)

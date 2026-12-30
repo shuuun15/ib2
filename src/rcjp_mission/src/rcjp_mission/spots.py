@@ -17,7 +17,7 @@ FIXED = {
     "window": (11.7, -11.364152908325195, 4.573802947998047),
 }
 # 物の中心から、いちばん遠い端まで [m]
-EXTENT = {"laptop": 0.32, "tape": 0.10, "coke": 0.16, "ctb": 0.43, "astrobee": 0.25, "astronaut": 0.90}
+EXTENT = {"laptop": 0.32, "tape": 0.10, "ctb": 0.43, "astrobee": 0.25, "astronaut": 0.90, "unknown": 0.20}
 
 GAP = 0.10                    # 物との間に残す隙間 [m]。覚えた位置の誤差（ふつう 0.1 m、ノートPCで 0.2 m まで）を見込む
 ROOMY = 0.10                  # 帰り始めは、GAP のほかにこれだけ離れた道を選ぶ [m]。飛んでいる約7秒のあいだに、物との間が 6 cm ほど縮む
@@ -202,6 +202,38 @@ class Paths:
         r = r[k]
         dislike = 8 * np.maximum(0, NEAR - r) + 0.5 * np.maximum(0, r - 0.7) + 3 * np.maximum(0, 0.33 - self.room.gaps[k])
         return q[k], d[k] / r[:, None], dislike
+
+
+class Sweep:
+    """撮る物が見つからないときに、正面カメラを部屋のすみずみへ向けて回る順番"""
+
+    REACH, WIDTH = 0.95, np.cos(np.radians(27))              # 1回の報告で確かめられる範囲（採点は 1.0 m、30 度）
+
+    def __init__(self, room):
+        q = room.points
+        self._q = q[(np.round((q - q.min(0)) / 0.1).astype(int) % 4 == 2).all(1) & (room.gaps >= 0.28)]
+        a, b = np.radians(np.meshgrid(np.arange(0, 360, 45), (-50, 0, 50)))
+        self._f = np.stack([np.cos(b) * np.cos(a), np.cos(b) * np.sin(a), np.sin(b)], -1).reshape(-1, 3)
+        axes = [np.arange(lo, hi, 0.2) for lo, hi in ((10.0, 12.01), (-11.4, -8.0), (3.7, 5.91))]
+        cells = np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+        cells = cells[wall_distance(cells) > 0.1]
+        d = cells[None] - self._q[:, None]
+        r = np.linalg.norm(d, axis=-1)
+        ahead = np.einsum("pcx,fx->pfc", d, self._f)
+        self._sees = (r[:, None] < self.REACH) & (ahead > self.WIDTH * r[:, None])
+        self._left = np.ones(len(cells), bool)
+
+    def next(self, here, face, paths):
+        """今の位置と向きから次に行く（位置, 正面の向き）。もう行く所がなければ (None, None)"""
+        new = (self._sees & self._left).sum(-1)
+        blocked = np.any([distance(self._q, p) < r for p, r in paths.balls] + [np.zeros(len(self._q), bool)], 0)
+        time = 1.0 + leg(here, face, self._q[:, None], self._f[None]) + np.where(paths.lack(here, self._q) > 1e-6, 4.0, 0.0)[:, None]
+        value = np.where(blocked[:, None] | (new < 8), 0.0, new / time)
+        i, j = np.unravel_index(value.argmax(), value.shape)
+        if value[i, j] == 0:
+            return None, None
+        self._left &= ~self._sees[i, j]
+        return self._q[i], self._f[j]
 
 
 class Stop:

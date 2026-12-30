@@ -77,18 +77,20 @@ class View:
 
 # ===== YOLO での検出 =====
 # モデル（data/objects.onnx、data/digits.onnx）は、シミュレータの画像で学習した YOLO11n。
+# coke は学習から外した。モデルの出力に番号だけが残っているので、並びはそのままにする。指示されたら、学習していない物として撮る。
 
-CLASSES = ["astronaut", "laptop", "tape", "coke", "ctb", "astrobee"]
-ASTRONAUT = 0
+CLASSES = ["astronaut", "laptop", "tape", "coke", "ctb", "astrobee", "unknown"]      # モデルが答えるのは、unknown の手前まで
+ASTRONAUT, UNTRAINED, UNKNOWN = 0, 3, 6      # UNTRAINED は coke の番号。UNKNOWN は、学習していない物（floating.py で見つける）
 # 手前の面から物の中心までの距離と、見かけの大きさから距離を出すときの実際の大きさ [m]。大きさは、位置のわかっている
 # 画像の枠に合わせた値。全体が写っていれば、出した距離は本当の 0.8〜1.3 倍に収まる（向きによって見かけが変わるため）
-HALF = {"laptop": 0.08, "tape": 0.03, "coke": 0.06, "ctb": 0.20, "astrobee": 0.14, "astronaut": 0.15}
-WIDTH = {"laptop": 0.43, "tape": 0.16, "coke": 0.25, "ctb": 0.68, "astrobee": 0.43, "astronaut": 1.2}
+HALF = {"laptop": 0.08, "tape": 0.03, "ctb": 0.20, "astrobee": 0.14, "astronaut": 0.15}
+WIDTH = {"laptop": 0.43, "tape": 0.16, "ctb": 0.68, "astrobee": 0.43, "astronaut": 1.2}
 
 
 def class_of(name):
-    """指示に書かれた可搬対象の名前から、種類の番号を返す。学習していない物なら None"""
-    return next((i for i, c in enumerate(CLASSES) if i != ASTRONAUT and c in name.lower()), None)
+    """指示に書かれた可搬対象の名前から、種類の番号を返す。学習していない物なら UNKNOWN、名前がなければ None"""
+    known = (i for i, c in enumerate(CLASSES) if i not in (ASTRONAUT, UNTRAINED, UNKNOWN) and c in name.lower())
+    return next(known, UNKNOWN if name else None)
 
 
 class Detection:
@@ -128,7 +130,9 @@ class Detection:
 
 
 class Yolo:
-    def __init__(self, path, conf=0.35, iou=0.5, threads=2):
+    """ignore は、答えに使わない種類の番号"""
+
+    def __init__(self, path, conf=0.35, iou=0.5, threads=2, ignore=()):
         import onnxruntime
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
@@ -136,7 +140,7 @@ class Yolo:
         self._session = onnxruntime.InferenceSession(path, options, providers=["CPUExecutionProvider"])
         node = self._session.get_inputs()[0]
         self._name, self._size = node.name, node.shape[2]
-        self._conf, self._iou = conf, iou
+        self._conf, self._iou, self._ignore = conf, iou, ignore
 
     def __call__(self, rgb):
         h, w = rgb.shape[:2]
@@ -144,6 +148,8 @@ class Yolo:
         x = cv2.resize(rgb, (self._size, self._size), interpolation=shrink)
         x = x.astype(np.float32).transpose(2, 0, 1)[None] / 255
         y = self._session.run(None, {self._name: x})[0][0]
+        for c in self._ignore:
+            y[4 + c] = 0.0
         conf = y[4:].max(0)
         k = conf >= self._conf
         if not k.any():
