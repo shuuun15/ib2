@@ -7,11 +7,12 @@ description: RoboCup@Space（Int-Ball2）のシミュレータで競技の飛行
 
 本番の配置は公開されないので、飛ばすたびに新しい配置を作ります。順番は空きの確認、配置の作成、起動、飛行、結果の確認、後片付けです。公式の配置や同じ配置で飛ばすように頼まれたときは、作成を省きます。
 
-作業には `ib2` コマンドを使います。シェルの変数は呼び出しをまたいで残らないので、使うコマンドの中で次の2つを定義します。
+作業には `ib2` コマンドを使います。シェルの変数は呼び出しをまたいで残らないので、使うコマンドの中で次の3つを定義します。
 
 ```bash
-L=~/ib2-main/launch                        # ib2 コマンドのあるフォルダ
+L=~/erasers_ws/ib2/run                     # ib2 コマンドのあるフォルダ
 K=~/.claude/skills/rcjp-space-fly/scripts
+T="tmux -L ib2run-$(cksum <<<"$(cd $L/tools && pwd)" | cut -d " " -f 1)"      # 左の枠。名前はフォルダごとに違う（tools/pane.sh と同じ決め方）
 ```
 
 ## 1. 使ってよいかを確かめる
@@ -46,7 +47,7 @@ $L/ib2 make
 `make` は、名前と人数、対象と宇宙飛行士の壁への食い込み、物どうしの重なり、対象を撮れる位置があるか、の4点を確かめ、合格した配置だけを残します。手で直した配置は、次のコマンドで確かめます。不合格の配置は飛ばす前に利用者に相談します。
 
 ```bash
-RCJP_REPO=~/int-ball2_simulator/rcjp_space_2026 $L/.venv/bin/python $L/tools/new_stage.py --check $L/stages/competition_3_1.yaml
+RCJP_REPO=~/erasers_ws/ib2/int-ball2_simulator/rcjp_space_2026 $L/.venv/bin/python $L/tools/new_stage.py --check $L/stages/competition_3_1.yaml
 ```
 
 ## 4. 起動する
@@ -58,6 +59,7 @@ $L/ib2 start 3_1
 - 冷えるのを待つので2分以上かかります。Bash の `run_in_background` で動かし、終わりの通知を待ちます。
 - CPU が45℃未満に冷えるまで待ち、下がらなければ起動しません。利用者の指示なしに `COOL` と `REST` は変えません。飛行中は90℃前後になります。
 - Gazebo の画面は、CPU を空けるために閉じます。残すときは `--gui` を付けます。
+- `NG:` で終わったときは、`$L/ib2 stop` のあと同じ設定で起動し直します。Gazebo がまれに起動の途中で固まるためです。3回続けて失敗したら、利用者に知らせます。
 - 時間を比べる飛行では、先頭に `FRONT=0` を付けて正面カメラの映像配信を止めます。配信は CPU を0.2〜0.6コア使います。
 
 失敗の原因を調べるときは、飛行の前に画像の記録を始めます。1回で8〜22 GB になります。
@@ -68,16 +70,22 @@ docker exec -d ib2_simulator_rcjp2026 bash -c "source /opt/ros/noetic/setup.bash
 
 ## 5. 飛ばす
 
+監視画面を開くときは、飛行の前に「作業用」の枠で開きます。
+
+```bash
+$T send-keys -t sub:sub './ib2 monitor' Enter
+```
+
 競技プログラムは開いた窓の「飛行の経過」の枠で動かします。利用者も同じ画面で経過を見られます。
 
 ```bash
-tmux -L ib2run send-keys -R -t ib2:run; tmux -L ib2run clear-history -t ib2:run; tmux -L ib2run send-keys -t ib2:run './ib2 run' Enter
+$T send-keys -R -t ib2:run; $T clear-history -t ib2:run; $T send-keys -t ib2:run './ib2 run' Enter
 ```
 
 終わるまで待ち、結果を読みます。1回の目安は6〜14分なので、これも `run_in_background` で動かします。
 
 ```bash
-until tmux -L ib2run capture-pane -p -S -500 -t ib2:run | grep -qE '次は ./ib2 stop|^NG:'; do sleep 5; done; tmux -L ib2run capture-pane -p -S -60 -t ib2:run
+until $T capture-pane -p -S -500 -t ib2:run | grep -qE '次は ./ib2 stop|^NG:'; do sleep 5; done; $T capture-pane -p -S -60 -t ib2:run
 ```
 
 - 1回の起動で飛ばせるのは1回です。
