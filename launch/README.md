@@ -163,7 +163,7 @@ docker compose -f ~/erasers_ws/ib2/compose.yaml --profile competition build comp
 
 ## 8. 終わる
 
-#### 作った配置と結果を消す（一覧と容量が出る。`y` で消え、ほかのキーなら何も消えない）
+#### 作った配置と結果を消す（一覧と容量が出るので、`y` か `n` を選ぶ。`y` で消え、`n` なら何も消えない）
 
 ```bash
 ./ib2 clean

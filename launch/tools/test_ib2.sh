@@ -49,6 +49,7 @@ b stop; ok "stop で自分の窓だけ閉じる" '[ $code = 0 ] && grep -q "rcjp
 b start 1_2 --gui; ok "公式の配置と --gui" '[ $code = 0 ] && grep -qx "start 1 2 GUI=1 EXTRA= MODELS=" "$T/calls"'
 b stop
 for a in n yes ''; do out=$("$T/run/ib2" clean <<<"$a" 2>&1); code=$?; ok "clean に「$a」" '[ $code = 0 ] && [ -e "$T/run/stages/competition_3_1.yaml" ] && [ -d "$T/run/results" ]'; done
+out=$(printf 'x\nn\ny\n' | "$T/run/ib2" clean 2>&1); code=$?; ok "clean は y か n まで聞き直し、n なら消さない" '[ $code = 0 ] && [ "$(grep -o "y か n" <<<"$out" | wc -l)" = 1 ] && grep -q "何も消していない" <<<"$out" && [ -e "$T/run/stages/competition_3_1.yaml" ]'
 out=$("$T/run/ib2" clean <<<y 2>&1); code=$?; ok "clean に y" '[ $code = 0 ] && [ -z "$(ls -A "$T/run/stages" "$T/run/results" | grep -v :)" ] && [ -e "$T/run/data/jpm.dae" ]'
 mkdir -p "$T/int-ball2_simulator/rcjp_space_2026" "$T/home/int-ball2_simulator/rcjp_space_2026"      # 公式のリポジトリの場所
 where() { out=$(env -u RCJP_REPO HOME="$T/home" "$T/run/ib2" check 2>&1); }

@@ -150,8 +150,15 @@ clean() {
   local list; list=$(find "$stages" "$results" -mindepth 1 -maxdepth 1 2>/dev/null | sort)
   [ -n "$list" ] || { echo "消すものはない"; return 0; }
   echo "次のものを消す:"; xargs -d '\n' du -sh <<<"$list" | sed "s#$run/#  #"
-  local a; read -r -p "消してよければ y: " a
-  [ "$a" = y ] || { echo "何も消していない"; return 0; }
+  local a
+  while :; do
+    read -r -p "消しますか？ [y/n]: " a || a=n            # 入力が閉じたら、消さない
+    case "$a" in
+      y|Y) break ;;
+      n|N) echo "何も消していない"; return 0 ;;
+      *) echo "y か n を打つ" ;;
+    esac
+  done
   find "$stages" "$results" -mindepth 1 -delete 2>/dev/null; echo "消した"
 }
 
