@@ -175,6 +175,8 @@ sudo apt install terminator tmux python3-venv python3-opencv python3-gi gir1.2-w
 
 `python3-opencv` は正面カメラの映像の窓に、`python3-gi` と `gir1.2-wnck-3.0` は起動した窓を前面に出すのに使います。この3つがなくても飛ばせます。
 
+飛行の監視画面（`./ib2 monitor`）を使うときは、`google-chrome` か `chromium` も入れます。なくても飛ばせます。
+
 ### 4-3. 競技プログラムのイメージを作る
 
 `ib2_team:01` という名前のイメージが要ります。作り方は [`ercup2026` ブランチの docs/SETUP.md](https://github.com/shuuun15/ib2/blob/ercup2026/docs/SETUP.md) の3章と4章にあります。画像認識モデル（`objects.onnx` と `digits.onnx`）は公開していないので、自分で用意します。

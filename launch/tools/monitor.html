@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>飛行モニター</title>
+<style>
+:root{--space:#1d2528;--floor:#f3f2ed;--ink:#1a2124;--soft:#59646a;--pale:#a9b5b8;--rail:#1c6a94;--ok:#2c7a4b;--bad:#b3261e;--line:#d6dad8;--now:#f0b429}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+html{overflow:hidden;background:#fff}
+body{position:absolute;left:0;top:0;transform-origin:0 0;overflow:hidden;font:500 18px/1.5 "Noto Sans CJK JP",sans-serif;color:var(--ink);font-feature-settings:"tnum"}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:inherit;cursor:pointer}
+:focus-visible{outline:3px solid #4aa3d1;outline-offset:2px}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}
+.panel{position:absolute;left:0;top:0;bottom:0;width:440px;display:flex;flex-direction:column;background:var(--space);color:#fff}
+.state{padding:36px 36px 14px;border-bottom:1px solid #3b474b}
+.state p{color:var(--pale);font-size:17px}
+.state dl{margin-top:20px;display:grid;grid-template-columns:78px 1fr;row-gap:14px;align-items:baseline}
+.state dt{color:var(--pale);font-size:17px}.state dd{font-size:50px;font-weight:700;line-height:1.1}
+.state small{font-size:22px;font-weight:500;color:#cfd7d8}
+.hit #touched{color:#ffb4a8}
+#aims{list-style:none;padding:0;margin-top:22px;display:grid;gap:8px}
+#aims li{display:grid;grid-template-columns:50px minmax(0,1fr) auto;align-items:center;padding:5px 12px;border-left:5px solid #6d7b80;background:#2a3438;white-space:nowrap}
+#aims small{font-size:16px;color:var(--pale)}#aims b{font-size:21px;overflow:hidden;text-overflow:ellipsis}#aims span{font-size:16px;color:var(--pale);margin-left:14px}
+#aims .now{border-color:var(--now);background:#4a4128}#aims .now span{color:var(--now);font-weight:700}
+#aims .got{border-color:#86d3a3}#aims .got span{color:#86d3a3;font-weight:700}#aims .miss{border-color:#ffb4a8}#aims .miss span{color:#ffb4a8;font-weight:700}
+.state #note{margin-top:14px;font-size:18px;line-height:1.4;color:#fff}.state #note:empty{display:none}
+.band{position:absolute;left:440px;right:0;top:0;height:500px;background:var(--space);border-left:1px solid #3b474b}
+#map{position:absolute;left:6px;top:0;width:1468px;height:500px}
+#note.warn::before,#note.bad::before{content:"!";display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;margin-right:8px;font-weight:700;font-size:15px;line-height:1;background:#f0c35a;color:var(--space)}
+.state #note.bad{color:#ffb4a8}#note.bad::before{background:#ffb4a8}
+.time{position:absolute;left:440px;right:0;top:500px;height:58px;display:flex;background:#e4e6e3;padding-left:30px;user-select:none}
+#phases{flex:1;min-width:0;display:flex}
+#phases button{display:flex;align-items:center;gap:12px;padding:0 16px;border-right:2px solid #fff;white-space:nowrap;overflow:hidden;min-width:max-content}
+#phases b{font-weight:700}#phases span{color:var(--soft)}
+#phases .now{background:var(--now)}#phases .now span{color:var(--ink)}
+#phases .next{background:repeating-linear-gradient(135deg,#f4f5f3 0 8px,#eceeea 8px 16px);color:var(--soft);cursor:default}
+#head{position:absolute;top:-8px;bottom:0;width:4px;margin-left:-2px;background:var(--ink);box-shadow:0 0 0 1px #fff;pointer-events:none}
+#head::before{content:"";position:absolute;left:-5px;top:0;width:14px;height:14px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 1px #fff}
+.play{flex:none;display:flex;align-items:center;gap:10px;padding:0 30px 0 16px}
+.play button{height:38px;padding:0 16px;border-radius:6px;background:var(--ink);color:#fff;font-weight:700;font-size:17px;white-space:nowrap}
+.play .plain{background:#fff;color:var(--ink)}
+.low{position:absolute;left:470px;right:30px;top:588px;bottom:14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:28px}
+.frame{position:relative;display:grid;place-items:center;width:100%;height:400px;background:#eceeea;color:var(--soft);text-align:center;overflow:hidden}
+.next-shot .frame{color:#7a5200;font-weight:700;font-size:22px}.next-shot .frame::after{content:"";position:absolute;inset:0;border:5px solid var(--now)}
+.frame img{position:absolute;inset:0;width:100%;height:400px;object-fit:cover;object-position:top}
+figcaption{padding-top:10px;line-height:1.45}
+figcaption>b{font-size:22px;font-weight:700}
+figcaption .t{float:right;color:var(--soft);font-size:18px;line-height:32px}
+figcaption p{clear:both;font-size:17px;color:#38434a}
+.n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--ink);color:#fff;font-size:17px;font-weight:700;margin-right:8px;vertical-align:3px}
+#score h2,.log h2{font-size:18px;font-weight:700;color:var(--soft);margin-bottom:8px}.log h2{color:var(--pale)}
+#score table{width:100%;border-collapse:collapse}
+#score td{padding:8px 0;border-top:1px solid var(--line);font-size:18px}
+#score td+td{text-align:right}#score td:nth-child(2){font-weight:700;font-size:22px}#score small{font-size:17px;font-weight:500;color:var(--soft)}
+#score td:last-child{width:90px}
+#score .sum td{border-top:2px solid var(--ink);font-weight:700}
+.log{display:flex;flex-direction:column;flex:1;min-height:0;padding:20px 20px 18px 36px}
+#log{list-style:none;padding:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#6d7b80 transparent;min-height:0}
+#log button{width:100%;padding:6px 0;line-height:1.45;color:#cfd7d8}
+#log button:hover{background:#2a3438}
+#log li:first-child button{font-weight:700;font-size:20px;color:#fff;padding-bottom:10px}
+#log em{font-style:normal;font-weight:700;margin-right:8px}#log .warn em{color:var(--now)}#log .bad button{color:#ffb4a8}
+#viewer{position:absolute;inset:0;background:var(--space);color:var(--floor)}
+#viewer .frame{position:absolute;left:54px;top:54px;width:972px;height:972px;background:#2a3438;color:var(--pale)}
+#viewer .frame img{width:972px;height:972px}
+#side{position:absolute;left:1080px;right:54px;top:54px;height:972px}
+#side h1{font-size:54px;line-height:1.2;font-weight:700}
+#side h1 i{display:inline-grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--floor);color:var(--space);font:700 28px/1 "Noto Sans CJK JP",sans-serif;margin-right:16px;vertical-align:6px}
+#side p{color:var(--pale);font-size:20px;margin-top:6px}
+#side table{width:100%;border-collapse:collapse;margin-top:34px}
+#side td{padding:14px 0;border-top:1px solid #3b474b;vertical-align:baseline;color:var(--pale)}
+#side td:nth-child(1){width:110px}#side td:nth-child(2){font-size:32px;font-weight:700;color:var(--floor);line-height:1.2}
+#side td:nth-child(3){width:170px}#side td:last-child{width:120px;text-align:right}
+#side .ok{color:#86d3a3}#side .bad{color:#ffb4a8}
+#side h2{font-size:18px;font-weight:700;color:var(--pale);margin:26px 0 12px}
+#spot{display:block;width:786px;height:252px}
+#side .about{position:absolute;left:0;right:0;bottom:78px;font-size:16px}
+.move{position:absolute;left:0;right:0;bottom:0;display:flex;gap:16px;align-items:center}
+.move button{font-weight:700;line-height:1;border:2px solid #6d7b80;border-radius:6px;padding:15px 20px;white-space:nowrap}
+.move span{margin-left:auto;color:var(--pale);font-size:16px}
+</style>
+</head>
+<body>
+<header class="panel">
+  <div class="state">
+    <p id="setting"></p>
+    <dl><dt>残り</dt><dd id="left">—</dd><dt>得点</dt><dd><span id="total">—</span> <small id="full"></small></dd><dt>接触</dt><dd><span id="touched">0</span> <small>回</small></dd></dl>
+    <ul id="aims" aria-label="撮る物"></ul>
+    <p id="note" role="status"></p>
+  </div>
+  <section class="log"><h2>判断の記録</h2><ul id="log"></ul></section>
+</header>
+<div class="band"><svg id="map" viewBox="424 0 1468 500" role="img" aria-label="船内の平面図"></svg></div>
+<nav class="time" aria-label="時間の帯"><div id="phases"></div><i id="head" hidden></i><div class="play"><button id="play"></button><button id="latest" class="plain"></button></div></nav>
+<main class="low">
+  <figure id="live"><div class="frame"><span id="nocam"></span><img id="cam" alt="正面カメラの映像" hidden></div><figcaption><b>いまの映像</b><span class="t" id="age"></span><p id="seen"></p></figcaption></figure>
+  <section id="score"><h2>得点の内訳</h2><table id="parts"></table></section>
+  <figure id="shot0"></figure>
+  <figure id="shot1"></figure>
+</main>
+<div id="viewer" role="dialog" aria-label="撮った写真" hidden><div class="frame" id="photo"></div><div id="side"><h1 id="what"></h1><p id="when"></p><table id="checks"></table><h2>撮った場所</h2><svg id="spot" viewBox="0 0 786 252"></svg>
+  <p class="about">距離と向きは、競技プログラムが見積もった値。合否は採点が本当の位置と向きで決める。写真は、報告した時刻にいちばん近い正面カメラの1枚</p><div class="move" id="move"></div></div></div>
+<script>
+'use strict';
+const CAMERA = 'http://127.0.0.1:8555';                       // 映像を出す所（front_web.py）
+const NEAR = 1, TURN = 30, RING = 0.4;                        // 採点の条件。撮影の距離 [m] と向き [度]、宇宙飛行士に近づくと減点になる距離 [m]
+const FLOOR = [[-2.34, -3.33, 10.306, 11.57], [-3.30, -9.36, 9.918, 11.941], [-9.33, -11.38, 9.612, 12.259]];      // 船内の床（y の端2つ、x の端2つ）
+const LOCK = [-10.06, -11.92, 10.447, 11.435], DOCK = -5, SEARCH = -8;                                             // 奥の筒、エリアの境の y
+const SIZE = {ctb: .36, astrobee: .31, laptop: .34, tape: .16, coke: .13, camera: .15, flashlight: .2};
+const FONT = ' "Noto Sans CJK JP", sans-serif', NS = 'http://www.w3.org/2000/svg';
+
+const $ = id => document.getElementById(id);
+const h = (tag, attr, ...kids) => { const e = document.createElement(tag); for (const k in attr) k in e ? e[k] = attr[k] : e.setAttribute(k, attr[k]); e.append(...kids); return e };
+const draw = (to, tag, attr, text) => { const e = document.createElementNS(NS, tag); for (const k in attr) e.setAttribute(k, attr[k]); if (text != null) e.textContent = text; to.append(e); return e };
+const mmss = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') };
+const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const short = name => name.replace('_freeflyer', '');
+let done = {};
+const once = (id, key, make) => { key = JSON.stringify(key); if (done[id] !== key) { done[id] = key; make() } };      // 変わったときだけ作り直す
+
+// --- 記録。項目（flight.py）を種類ごとに、時刻の順に持つ ---
+let run = null, count = 0, info = {}, rows = {}, lost = 0;
+let view = null, latest = 0;                                  // view は見返している時刻。null なら、いちばん新しい所
+let open = null, timer = 0, back = null, cam = null;          // 開いている写真の番号、再生、写真を閉じたら戻る所、カメラの様子
+const of = kind => rows[kind] || (rows[kind] = []);
+const upto = (kind, t) => of(kind).filter(i => i.c <= t);
+const last = (kind, t) => { const l = of(kind); for (let i = l.length; i--;) if (l[i].c <= t) return l[i] };
+const until = () => view ?? Infinity;
+const begin = () => of('start').length ? of('start')[0].c : null;
+const place = () => (of('start').find(s => s.place) || {}).place;
+
+async function load() {
+  try {
+    const d = await (await fetch(`/data?run=${encodeURIComponent(run || '')}&n=${count}`)).json();
+    if (d.run !== run) { run = d.run; rows = {}; done = {}; view = null; stopPlay(); closePhoto() }
+    for (const i of d.items) of(i.k).push(i);
+    for (const k of new Set(d.items.map(i => i.k))) rows[k].sort((a, b) => a.c - b.c);
+    info = d; count = d.n; lost = 0;
+  } catch (e) { lost++ }
+  show();
+  setTimeout(load, 500);
+}
+
+function show() {
+  const end = of('end')[0], T = until(), t0 = begin(), config = of('config')[0] || {};
+  latest = end ? end.c : Math.max(0, ...Object.values(rows).map(l => l.length ? l[l.length - 1].c : 0));
+  const t = view ?? latest, over = end && view == null, phase = last('phase', T), score = last('score', T);
+  const watching = view == null && !end && !info.replay && (info.flying || !run);      // いま飛んでいるか、飛行を待っている
+  $('setting').textContent = !run ? '開始待ち。左上の枠で ./ib2 run を打つと始まる' : config.trial ? `設定 ${config.trial}_${config.stage}　宇宙飛行士 ${config.humans}人` : '';
+  $('left').textContent = run ? mmss((config.limit || 900) - (score && score.elapsed != null ? score.elapsed : t0 == null ? 0 : Math.max(0, Math.round(t - t0)))) : '—';      // 経過と足して、ちょうど制限時間になるようにする
+  $('total').textContent = score ? score.total : '—';
+  $('full').textContent = config.full ? '/ ' + config.full : '';
+  $('touched').textContent = upto('contact', T).length;
+  document.querySelector('.state').classList.toggle('hit', upto('contact', T).length > 0);
+  const [kind, note] = lost > 2 ? ['bad', '監視の中継が切れた。この窓を閉じて ./ib2 monitor で開き直す'] : view != null ? ['', '見返し中 ' + mmss(t - t0)]
+    : over ? ['bad', end.text ? end.big + '：' + end.text : ''] : info.flying && info.late > 2 ? ['warn', `${Math.round(info.late)} 秒前の値`]
+    : info.flying && info.still > 3 ? ['warn', `シミュレーションの時計が ${Math.round(info.still)} 秒止まっている`] : run && !info.flying ? ['warn', '記録が途中で終わっている'] : ['', ''];
+  $('note').className = note ? kind : ''; $('note').textContent = note;
+  band(t, t0, end, over, config, watching);
+  $('live').hidden = !watching; $('score').hidden = watching;
+  if (!watching) breakdown(score);
+  camera(watching);
+  const gone = over || ['帰り', 'ドッキング'].includes(phase && phase.big);      // もう撮らない
+  const aims = [['固定', config.fixed], ['可搬', config.portable]].map(([kind, name]) => ({kind, name, state: upto('shot', T).some(s => s.target === name && s.reported) ? 'got' : gone ? 'miss' : phase && name && phase.name === name + ' を撮る' ? 'now' : ''}));
+  once('aims', aims, () => $('aims').replaceChildren(...aims.filter(a => a.name).map(a => h('li', {className: a.state}, h('small', {}, a.kind), h('b', {}, short(a.name)), h('span', {}, {got: '✓ 撮影済み', miss: '✕ 撮れなかった', now: '撮影中'}[a.state] || 'これから')))));
+  aims.forEach((a, i) => { slot($('shot' + i), a.name, end, a.state === 'now'); $('shot' + i).classList.toggle('next-shot', a.state === 'now') });
+  journal(T);
+  chart($('map'), T, {S: 150, x0: 438, y0: 36, full: true, over});
+  if (open != null) photo();
+}
+
+// --- 時間の帯 ---
+function band(t, t0, end, over, config, watching) {
+  const flown = of('phase').filter(p => p.name !== '準備'), all = config.fixed ? ['点検エリアへ', config.fixed + ' を撮る', config.portable + ' を撮る', '帰る', 'ドッキング'] : [];
+  const seg = flown.map((p, i) => ({name: p.name, from: p.c, to: i + 1 < flown.length ? flown[i + 1].c : Math.max(latest, p.c)})), here = over ? -1 : seg.findLastIndex(s => s.from <= t);
+  const next = end || (run && !info.flying) ? [] : all.filter(n => !flown.some(p => p.name === n));
+  once('phases', [seg.map(s => [s.name, Math.round(s.to - s.from)]), next, here], () => $('phases').replaceChildren(
+    ...seg.map((s, i) => Object.assign(h('button', {className: i === here ? 'now' : '', style: `flex:${Math.max(1, s.to - s.from)} 1 0`, onclick: e => e.detail || look(s.from)}, h('b', {}, s.name), h('span', {}, Math.round(s.to - s.from) + '秒')), {seg: s})),
+    ...next.map(n => h('button', {className: 'next', style: 'flex:none', tabIndex: -1}, n))));
+  $('play').hidden = watching || t0 == null || (info.flying && !end);
+  $('play').textContent = timer ? '止める' : '4倍で再生';
+  $('latest').hidden = view == null;
+  $('latest').textContent = end || !info.flying ? '終わりの場面へ' : '最新へ戻る';
+  const at = view != null && [...$('phases').children].find(b => b.seg && b.seg.to >= t);      // 見返している時刻の印。ボタンの有無で帯の幅が変わるので、最後に置く
+  $('head').hidden = !at;
+  if (at) $('head').style.left = at.offsetLeft + at.offsetWidth * Math.max(0, t - at.seg.from) / Math.max(.1, at.seg.to - at.seg.from) + 'px';
+}
+function look(t) { view = begin() == null || t >= latest - .2 ? null : Math.max(t, begin()); show() }
+function stopPlay() { clearInterval(timer); timer = 0 }
+function seek(e) {
+  const b = [...$('phases').children].find(b => { const r = b.getBoundingClientRect(); return b.seg && e.clientX >= r.left && e.clientX < r.right });
+  if (b) { const r = b.getBoundingClientRect(); stopPlay(); look(b.seg.from + (b.seg.to - b.seg.from) * (e.clientX - r.left) / r.width) }
+}
+$('phases').onpointerdown = seek;
+$('phases').onpointermove = e => { if (e.buttons & 1) seek(e) };
+$('latest').onclick = () => { stopPlay(); look(Infinity) };
+$('play').onclick = () => {
+  if (timer) stopPlay();
+  else { view ??= begin(); timer = setInterval(() => { look(view + 1); if (view == null) { stopPlay(); show() } }, 250) }
+  show();
+};
+
+// --- 下の段 ---
+function breakdown(score) {
+  once('score', score || null, () => {
+    const row = (name, got, most) => h('tr', {className: name === '合計' ? 'sum' : ''}, h('td', {}, name), h('td', {}, String(got), h('small', {}, ' / ' + most)), h('td', {}, score.elapsed != null && got < most ? '−' + (most - got) : ''));      // 失った点は、採点が終わってから出す
+    $('parts').replaceChildren(...(score ? [...score.parts.map(p => row(...p)), row('合計', score.total, score.parts.reduce((a, p) => a + p[2], 0))] : [h('tr', {}, h('td', {}, 'この時点の得点の記録はない'))]));
+  });
+}
+function camera(on) {
+  const img = $('cam'), up = on && cam;
+  if (!up) { img.removeAttribute('src'); img.hidden = true } else if (img.hidden) { img.hidden = false; img.src = CAMERA + '/live?' + Date.now() }
+  const names = up ? cam.found.map(f => { const m = /^(\S+) [\d.]+(?: No\.(\d+))?/.exec(f); return m ? short(m[1]) + (m[2] ? '_' + m[2] : '') : f }) : [];
+  $('nocam').textContent = up ? '' : 'カメラの映像が来ていない';
+  $('age').textContent = up && cam.age != null ? cam.age.toFixed(1) + ' 秒前' : '';
+  $('seen').textContent = !up ? '' : cam.age == null ? 'カメラの画像を待っている' : cam.age > 3 ? '画像が止まっている' : names.length ? '写っている物：' + names.join('、') : '名前の分かる物は写っていない';
+}
+$('cam').onerror = () => { $('cam').hidden = true };           // 次の camera() でつなぎ直す
+async function ask() {
+  if (!$('live').hidden) { try { cam = await (await fetch(CAMERA + '/status')).json() } catch (e) { cam = null } camera(true) }
+  setTimeout(ask, 1000);
+}
+const mark = good => h('span', {className: good ? 'ok' : 'bad'}, good ? '✓' : '✕');
+const picture = n => h('img', {src: `/photo/${n}?run=${encodeURIComponent(run)}`, alt: '撮った写真'});
+function slot(fig, name, end, now) {
+  const shots = name ? upto('shot', until()).filter(s => s.target === name) : [], s = shots.at(-1), kept = s && info.photos.includes(s.n);
+  once(fig.id, [name, s, shots.length, kept, !!end, now], () => {
+    if (!s) return fig.replaceChildren(h('div', {className: 'frame'}, name ? (end && view == null ? '撮っていない' : now ? 'いまから撮る' : 'まだ撮っていない') : '撮る対象の指示を待っている'), h('figcaption', {}, h('b', {}, name || '')));
+    const value = (label, v, most, text) => [label + ' ', v == null ? '記録なし' : text, ...(v == null ? [] : [' ', mark(v <= most)]), '　'];
+    fig.replaceChildren(h('button', {className: 'frame', onclick: () => { back = fig.id; openPhoto(s.n) }, 'aria-label': name + ' の写真を開く'}, kept ? picture(s.n) : '写真は残っていない'),
+      h('figcaption', {}, h('span', {className: 'n'}, s.n), h('b', {}, name), h('span', {className: 't'}, (shots.length > 1 ? shots.length + '回目　' : '') + mmss(s.c - begin())),
+        h('p', {}, ...value('距離', s.distance, NEAR, s.distance?.toFixed(2) + ' m'), ...value('向き', s.angle, TURN, Math.round(s.angle) + '度'), h('span', {className: s.reported ? '' : 'bad'}, s.wrong ? '違う箱だった' : `報告 ${s.reported}/${s.tried} ` + (s.reported ? '成功' : '失敗')))));
+  });
+}
+function journal(T) {
+  const says = upto('say', T).slice(-200).reverse();
+  once('log', [says.length, says[0]], () => $('log').replaceChildren(...says.map(s => h('li', {className: s.mark || ''}, h('button', {onclick: () => { stopPlay(); look(s.c + .01) }},h('span', {}, ...(s.mark ? [h('em', {}, s.mark === 'bad' ? '異常' : '注意')] : []), s.text))))));
+}
+
+// --- 平面図。横は船の奥行き（左がドック）、縦は幅。S は 1 m あたりの画素 ---
+let walls = [];
+const side = {};                                              // 名札を置いた側。少し動いただけで、行ったり来たりさせない
+const pen = document.createElement('canvas').getContext('2d');
+const wide = (text, font) => { pen.font = font + FONT; return pen.measureText(text).width };
+const lap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+
+function chart(svg, T, {S, x0, y0, full, over}) {
+  const X = y => x0 + (-2.34 - y) * S, Y = x => y0 + (12.26 - x) * S, box = ([a, b, c, d]) => ({x: X(a), y: Y(d), w: (a - b) * S, h: (d - c) * S});
+  const rect = (to, b, attr) => draw(to, 'rect', {x: b.x, y: b.y, width: b.w, height: b.h, ...attr});
+  if (!svg.scene) {                                           // 船の形は1回だけ描く
+    for (const f of FLOOR) rect(svg, box(f), {fill: '#f3f2ed'});
+    rect(svg, box([SEARCH, -11.38, 9.95, 11.91]), {fill: '#e9ebe4'}); rect(svg, box(LOCK), {fill: '#dcdcd4'});
+    draw(svg, 'path', {d: walls.map(([a, b]) => `M${X(a[1]).toFixed(1)} ${Y(a[0]).toFixed(1)}L${X(b[1]).toFixed(1)} ${Y(b[0]).toFixed(1)}`).join(''), stroke: '#8d9694', 'stroke-width': full ? 2.2 : 1.5, 'stroke-linecap': 'round'});
+    if (full) for (const [y, name, edge] of [[-3.95, 'ドック', DOCK], [-6.5, '航行エリア', SEARCH], [-8.67, '点検エリア']]) {
+      draw(svg, 'text', {x: X(y), y: 62, 'text-anchor': 'middle', fill: '#c3cdcf', 'font-size': 18}, name);
+      if (edge) draw(svg, 'path', {d: `M${X(edge)} 44v26`, stroke: '#7f8c90', 'stroke-width': 2});
+    }
+    const clip = draw(svg, 'clipPath', {id: svg.id + '-floor'});
+    for (const f of [...FLOOR, LOCK]) rect(clip, box(f), {});
+    svg.scene = draw(svg, 'g', {});
+  }
+  const pose = last('pose', T), g = svg.scene, t0 = begin();
+  g.replaceChildren();
+  if (!pose) return;
+  const text = (x, y, t, attr) => draw(g, 'text', {x, y, 'font-size': 17, fill: '#59646a', ...attr}, t), at = p => [X(p[1]), Y(p[0])], used = [], tags = [];
+  for (const p of pose.humans) {
+    const [x, y] = at(p), r = RING * S, b = {x: x - r, y: y - r, w: 2 * r, h: 2 * r, round: true};
+    draw(g, 'circle', {cx: x, cy: y, r, fill: 'rgba(226,178,34,.20)', stroke: '#a67c00', 'stroke-width': 2, 'stroke-dasharray': '7 6'});
+    draw(g, 'ellipse', {cx: x, cy: y, rx: .13 * S, ry: .25 * S, fill: '#5c6a70'}); draw(g, 'circle', {cx: x, cy: y, r: .1 * S, fill: '#2b363b'});
+    used.push(b); tags.push({key: '人' + used.length, b, text: `宇宙飛行士 ${far(p, pose.p).toFixed(1)} m`});
+  }
+  const {fixed, portable} = of('config')[0] || {}, shots = {}, spot = place();
+  for (const s of upto('shot', T)) shots[s.target] = s;
+  const goal = {fill: '#cdbf90', stroke: '#1a2124', 'stroke-width': full ? 2.5 : 2};
+  for (const [name, p] of Object.entries(pose.things)) {
+    const w = Math.max(full ? 16 : 10, (SIZE[Object.keys(SIZE).find(k => name.toLowerCase().includes(k))] || .2) * S), [x, y] = at(p), b = {x: x - w / 2, y: y - w / 2, w, h: w};
+    rect(g, b, {rx: w * .16, ...(name === portable ? goal : {fill: '#dcd8c9', stroke: '#9b9784', 'stroke-width': 1.5})});
+    used.push(b); tags.push({key: name, b, text: short(name), goal: name === portable, n: shots[name]?.n});
+  }
+  if (spot) {                                                 // 固定対象は壁にある。側面の壁なら横長、奥の壁なら縦長に描く
+    const [x, y] = at(spot), long = .76 * S, thin = .08 * S, b = spot[1] > -9.9 ? {x: x - long / 2, y: y - thin / 2, w: long, h: thin} : {x: x - thin / 2, y: y - long / 2, w: thin, h: long};
+    rect(g, b, goal); used.push(b); tags.unshift({key: fixed, b, text: fixed, goal: true, n: shots[fixed]?.n});
+  }
+  const [rx, ry] = at(pose.p), turn = Math.atan2(-pose.f[0], -pose.f[1]), reach = 1.05 * S * Math.hypot(pose.f[0], pose.f[1]), half = 40 * Math.PI / 180;      // 正面カメラに写る範囲（80度）
+  const edge = a => `${rx + Math.cos(a) * reach} ${ry + Math.sin(a) * reach}`;
+  draw(g, 'path', {d: `M${rx} ${ry}L${edge(turn - half)}A${reach} ${reach} 0 0 1 ${edge(turn + half)}Z`, fill: full ? 'rgba(28,106,148,.20)' : 'rgba(28,106,148,.28)', 'clip-path': `url(#${svg.id}-floor)`});
+  const home = (of('phase').find(p => p.big === '帰り') || {c: Infinity}).c, track = t0 == null ? [] : of('pose').filter(p => p.c >= t0 && p.c <= T);
+  const line = (l, attr) => l.length > 1 && draw(g, 'path', {d: 'M' + l.map(p => X(p.p[1]).toFixed(1) + ' ' + Y(p.p[0]).toFixed(1)).join('L'), fill: 'none', stroke: '#1c6a94', 'stroke-width': full ? 5 : 3.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', ...attr});
+  line(track.filter(p => p.c <= home)); line(track.filter(p => p.c >= home), {'stroke-dasharray': full ? '2 10' : '1 7'});
+  if (full) {
+    const shoot = (of('phase').find(p => p.big === '撮影') || {c: Infinity}).c;
+    for (let s = 10, x = -99; ; s += 10) {                    // 行きは10秒ごとに時刻を書く。進んでいない所は、重なるので書かない
+      const p = track.find(p => p.c >= t0 + s);
+      if (!p || p.c > shoot) break;
+      const [px, py] = at(p.p);
+      if (Math.abs(px - x) < 90 || Math.abs(px - rx) < 40) continue;
+      const near = track.filter(p => p.c > home).reduce((a, p) => !a || Math.abs(X(p.p[1]) - px) < Math.abs(X(a.p[1]) - px) ? p : a, null), up = near && Y(near.p[0]) > py;
+      const free = [up, !up].map(u => ({x: px - 20, y: py + (u ? -30 : 10), w: 40, h: 20})).find(b => !used.some(o => lap(b, o)));      // 帰りの線がない側に書く。人や物に重なるなら反対側、それも重なるなら書かない
+      draw(g, 'circle', {cx: px, cy: py, r: 4.5, fill: '#f3f2ed', stroke: '#1c6a94', 'stroke-width': 2.5}); x = px;
+      if (free) { text(px, free.y + 16, mmss(s), {'text-anchor': 'middle', 'font-size': 16}); used.push(free) }
+    }
+    for (const s of Object.values(shots)) {                   // 撮った位置から対象へ
+      const from = last('pose', s.c), to = s.target === fixed ? spot : from && from.things[s.target];
+      if (from && to) draw(g, 'line', {x1: at(from.p)[0], y1: at(from.p)[1], x2: at(to)[0], y2: at(to)[1], stroke: '#1a2124', 'stroke-width': 2, 'stroke-dasharray': '5 5'});
+    }
+    for (const c of upto('contact', T)) {                     // 触れた場所
+      const p = last('pose', c.c), [x, y] = p ? at(p.p) : [0, 0];
+      if (p) draw(draw(g, 'path', {d: `M${x - 10} ${y - 10}l20 20M${x + 10} ${y - 10}l-20 20`, stroke: '#b3261e', 'stroke-width': 5, 'stroke-linecap': 'round'}), 'title', {}, `${mmss(c.c - t0)} ${c.other}に触れた`);
+      used.push({x: x - 12, y: y - 12, w: 24, h: 24});
+    }
+    const floors = FLOOR.map(box), lock = box(LOCK);
+    for (const tag of tags) {                                 // 名札は、床の上で、ほかの物に重ならない側に置く
+      const font = (tag.goal ? 700 : 500) + ' 17px', w = wide(tag.text, font) + (tag.n ? 36 : 0), hi = tag.n ? 30 : 24, {b} = tag;
+      const spots = [[b.x + b.w + 8, b.y + b.h / 2 - hi / 2], [b.x - 8 - w, b.y + b.h / 2 - hi / 2], [b.x + b.w / 2 - w / 2, b.y + b.h + 5], [b.x + b.w / 2 - w / 2, b.y - 5 - hi]].map(([x, y]) => ({x, y, w, h: hi}));
+      const cost = spots.map((s, i) => used.reduce((a, o) => a + (o === b ? 0 : lap(s, o)), 0) + 3 * Math.max(0, w * hi - floors.reduce((a, f) => a + lap(s, f), 0)) + .3 * lap(s, lock) - (side[tag.key] === i ? 60 : 0));
+      const i = side[tag.key] = cost.indexOf(Math.min(...cost)), s = spots[i];
+      used.push(s);
+      if (tag.n) { draw(g, 'circle', {cx: s.x + 15, cy: s.y + 15, r: 15, fill: '#1a2124'}); text(s.x + 15, s.y + 21, tag.n, {'text-anchor': 'middle', fill: '#fff', 'font-weight': 700}) }
+      text(s.x + (tag.n ? 36 : 0), s.y + hi / 2 + 6, tag.text, tag.goal ? {fill: '#1a2124', 'font-weight': 700} : {});
+    }
+    const now = !over && last('now', T);
+    if (now) {                                                // いまの判断は、船内の物を隠さないように、平面図の下に書く
+      const sub = now.to ? `あと ${far(now.to, pose.p).toFixed(1)} m` : now.sub, min = X(-3.33) + 28, max = X(-9.33) - 28, size = Math.min(30, 30 * (max - min) / wide(now.text, '700 30px')), w = Math.max(wide(now.text, `700 ${size}px`), sub ? wide(sub, '500 22px') : 0);      // 長い文は、奥の広い床に重ならないように小さくする
+      const foot = d => Math.max(min, Math.min(max, rx + d)), wall = Y(9.918), cross = (d, o) => [...Array(24).keys()].some(i => {
+        const px = rx + (foot(d) - rx) * i / 23, py = ry + (408 - ry) * i / 23; return o.round ? Math.hypot(px - o.x - o.w / 2, py - o.y - o.h / 2) < o.w / 2 : px > o.x - 6 && px < o.x + o.w + 6 && py > o.y && py < o.y + o.h });
+      const cost = d => used.filter(o => cross(d, o)).length + Math.abs(d) / 1000 - (side.foot === d ? .5 : 0);
+      const d = side.foot = [0, -90, 90, -180, 180, -270, 270].reduce((a, b) => cost(b) < cost(a) ? b : a), f = foot(d), x = Math.max(min - 12, Math.min(f - w / 2, max + 12 - w)), cut = rx + (f - rx) * (wall - ry) / (408 - ry);      // 引き出し線は、人や物をなるべくよける
+      draw(g, 'path', {d: `M${rx} ${ry}L${cut} ${wall}`, stroke: '#1a2124', 'stroke-width': 2}); draw(g, 'path', {d: `M${cut} ${wall}L${f} 408`, stroke: '#f3f2ed', 'stroke-width': 2});
+      text(x, 442, now.text, {fill: '#fff', 'font-size': size, 'font-weight': 700});
+      if (sub) text(x, 476, sub, {fill: '#cfd7d8', 'font-size': 22});
+    }
+  }
+  draw(g, 'circle', {cx: rx, cy: ry, r: full ? 16 : 10, fill: '#fff', stroke: '#1c6a94', 'stroke-width': 4});
+}
+
+// --- 写真を開いた画面 ---
+function openPhoto(n) { open = n; $('viewer').hidden = false; photo(); $('close').focus() }
+function closePhoto() { open = null; $('viewer').hidden = true; if (back) $(back).querySelector('button')?.focus(); back = null }
+function gain(s) {                                            // その撮影で増えた得点。飛行中の得点の記録がない回は null
+  const part = t => last('score', t)?.parts.find(p => p[0] === '撮影')[1], before = of('shot').filter(o => o.n < s.n).at(-1), now = part(s.c + 2);
+  return now == null ? null : now - (before ? part(before.c + 2) ?? 0 : 0);
+}
+function photo() {
+  const shots = of('shot'), i = shots.findIndex(s => s.n === open), s = shots[i];
+  if (!s) return closePhoto();
+  const kept = info.photos.includes(s.n), points = gain(s);
+  once('photo', [s, shots.length, kept, points], () => {
+    $('photo').replaceChildren(kept ? picture(s.n) : '写真は残っていない');
+    $('what').replaceChildren(h('i', {}, s.n), s.target);
+    $('when').textContent = `${mmss(s.c - begin())} に撮影　${shots.length}枚のうち${i + 1}枚目`;
+    const row = (name, value, rule, ...result) => h('tr', {}, h('td', {}, name), h('td', {}, value), h('td', {}, rule), h('td', {}, ...result));
+    const check = (name, v, value, most, rule) => row(name, v == null ? '記録なし' : value, rule, ...(v == null ? [] : [h('span', {className: v <= most ? 'ok' : 'bad'}, v <= most ? '✓ 範囲内' : '✕ 範囲外')]));
+    const all = s.tried > 1 ? s.tried + '回とも' : '';
+    $('checks').replaceChildren(check('距離', s.distance, s.distance?.toFixed(2) + ' m', NEAR, '1.0 m 以内'), check('向き', s.angle, Math.round(s.angle) + '度', TURN, '30度以内'),
+      row('報告', s.wrong ? '違う箱だった' : s.reported === s.tried ? all + '成功' : s.reported ? `${s.tried}回のうち${s.reported}回成功` : all + '失敗', '', points == null ? '' : h('span', {className: points > 0 ? 'ok' : 'bad'}, `＋${points}点`)));
+    const go = (o, label) => h('button', {onclick: () => { openPhoto(o.n) }}, label);
+    $('move').replaceChildren(...(i > 0 ? [go(shots[i - 1], `← ${shots[i - 1].n} ${shots[i - 1].target}`)] : []), ...(i + 1 < shots.length ? [go(shots[i + 1], `${shots[i + 1].n} ${shots[i + 1].target} →`)] : []),
+      h('button', {id: 'close', onclick: closePhoto}, 'Esc で戻る'), h('span', {}, kept ? `photos/${String(s.n).padStart(2, '0')}_${s.target.replace(/[^\p{L}\p{N}_-]/gu, '_')}.jpg` : ''));
+    chart($('spot'), s.c, {S: 81, x0: 4, y0: 12});
+  });
+}
+document.addEventListener('keydown', e => {
+  const step = {ArrowLeft: -1, ArrowRight: 1}[e.key];
+  if (open != null) {
+    if (e.key === 'Escape') closePhoto();
+    const to = step && of('shot')[of('shot').findIndex(s => s.n === open) + step];
+    if (to) openPhoto(to.n);
+  } else if (step && begin() != null) { stopPlay(); look((view ?? latest) + step) }
+});
+
+function fit() {                                              // 1920x1080 で作った画面を、窓の大きさに合わせる
+  const k = Math.min(innerWidth / 1920, innerHeight / 1080);
+  Object.assign(document.body.style, {width: innerWidth / k + 'px', height: innerHeight / k + 'px', transform: `scale(${k})`});
+}
+addEventListener('resize', fit);
+fit();
+fetch('/floor').then(r => r.ok ? r.json() : [], () => []).then(l => { walls = l; load(); ask() });
+</script>
+</body>
+</html>

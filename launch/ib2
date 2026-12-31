@@ -7,6 +7,7 @@ saved=$(cat "$run/data/repo" 2>/dev/null); [ -d "$saved" ] && RCJP_REPO=${RCJP_R
 REPO=${RCJP_REPO:-$run/../int-ball2_simulator/rcjp_space_2026}; [ -d "$REPO" ] || REPO=${RCJP_REPO:-$HOME/int-ball2_simulator/rcjp_space_2026}
 [ -d "$REPO" ] && REPO=$(cd "$REPO" && pwd); export RCJP_REPO=$REPO
 state=${XDG_RUNTIME_DIR:-/tmp}/ib2run.state          # 起動した設定と、実行したかどうか（例: 3_1 ready）
+screen=${XDG_RUNTIME_DIR:-/tmp}/ib2_monitor.pid       # 開いている監視画面のプロセス
 SIM=ib2_simulator_rcjp2026; IMAGE=ib2_team:01
 ENV_DOC="main ブランチの launch/SETUP.md の3章"; IMAGE_DOC="ercup2026 ブランチの docs/SETUP.md の4章"
 
@@ -18,13 +19,14 @@ usage() {
   make         6設定の配置を作る（3_1 4_1 3_2 4_2 3_3 4_3）
   start 3_1    その設定で起動する。Gazebo の画面も残すときは start 3_1 --gui
   run          起動した設定で競技プログラムを動かし、結果を出す
+  monitor      監視画面を開く。飛行中の位置、判断、写真、得点が見える。前の回を見返すときは monitor --replay results/<回>
   stop         全部止めて、窓を閉じる
   clean        作った配置と結果を消す（一覧を見てから決められる）
 U
 }
 ng() { echo "NG: $*" >&2; exit 1; }
-running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -xE "$SIM|ib2_user|ib2_simulator"; }
 need_repo() { [ -d "$REPO" ] || ng "公式のリポジトリがない: $REPO。ある場所を1回だけ渡す: RCJP_REPO=<場所> ./ib2 setup"; }
+running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -xE "$SIM|ib2_user|ib2_simulator"; }
 celsius() { local z; for z in /sys/class/thermal/thermal_zone*; do [ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] && echo $(($(cat "$z/temp") / 1000)) && return; done; echo '?'; }
 
 setup() {
@@ -54,6 +56,7 @@ check() {
   local m; for m in Analog_Camera HeavyDuty_Flashlight; do      # なくても飛ばせる
     [ -d "$run/models/$m" ] || echo "    3Dモデル $m がない。配置には使わない（入れ方は、main ブランチの launch/SETUP.md の4章）"
   done
+  command -v google-chrome chromium chromium-browser >/dev/null || echo "    Chrome がない。監視画面（./ib2 monitor）は開けない（飛行には要らない）"
   echo "    CPU $(celsius)℃（45℃以上なら、start が冷えるまで待つ）"
   [ -n "$(running)" ] && echo "    動いているコンテナ: $(running | tr '\n' ' ')（使い終わっていれば ./ib2 stop）"
   [ $bad = 0 ] && echo "すべてそろっている"
@@ -90,14 +93,14 @@ start() {
   local id=${1:-} gui=0; [ "${2:-}" = --gui ] && gui=1
   [[ $id =~ ^([1-9][0-9]*)_([123])$ ]] || ng "設定の番号を付ける。例: ./ib2 start 3_1"
   local trial=${BASH_REMATCH[1]} stage=${BASH_REMATCH[2]}
-  [ -z "$(running)" ] || ng "もう動いている（$(running | tr '\n' ' ')）。先に ./ib2 stop"
   need_repo
+  [ -z "$(running)" ] || ng "もう動いている（$(running | tr '\n' ' ')）。先に ./ib2 stop"
   local add=()
   if [ "$trial" -le 2 ]; then [ -f "$REPO/score_manager/config/competition_$id.yaml" ] || ng "公式の配置 $id がない"
   else [ -f "$stages/competition_$id.yaml" ] || ng "配置 $id がない。先に ./ib2 make"; add=(EXTRA="$stages" MODELS="$run/models"); fi
   rm -f "$state"; echo "設定 $id で起動する。冷えるのを待つので、2分以上かかる"
   env "${add[@]}" TRIAL="$trial" STAGE="$stage" GUI=$gui "$tools/start.sh" || ng "起動できなかった。./ib2 stop のあと、もう一度 ./ib2 start $id"
-  echo "$id ready" >"$state"; echo "次は、左上の「飛行の経過」の枠で ./ib2 run"
+  echo "$id ready" >"$state"; echo "次は、左上の「飛行の経過」の枠で ./ib2 run（監視画面は、左下の「作業用」の枠で ./ib2 monitor）"
 }
 
 run_mission() {
@@ -111,8 +114,31 @@ run_mission() {
   echo "次は ./ib2 stop"
 }
 
+close_screen() {
+  local pid; read -r pid 2>/dev/null <"$screen" || return 0
+  rm -f "$screen"
+  grep -qa 'tools/monitor\.py' "/proc/$pid/cmdline" 2>/dev/null || return 0      # 番号が使い回されて、別のものになっている
+  kill "$pid"; for _ in $(seq 50); do [ -e "/proc/$pid" ] || break; sleep 0.1; done
+}
+
+# 監視画面は results/ の記録を読むだけなので、いつ開いても閉じても、飛行は続く
+monitor() {
+  local how=() did=
+  command -v google-chrome chromium chromium-browser >/dev/null || ng "Chrome がない。監視画面には google-chrome か chromium が要る"
+  case "${1:-}" in
+    --replay) [ -d "${2:-}" ] || ng "見返す回のフォルダがない。例: ./ib2 monitor --replay results/<回>"; how=(--replay "$(cd "$2" && pwd)") ;;
+    '') read -r _ did 2>/dev/null <"$state"; [ "$did" = ready ] && how=(--wait) ;;      # 起動しただけなら、前の回ではなく次の飛行を見せる
+    *) ng "monitor に付けられるのは --replay results/<回> だけ" ;;
+  esac
+  close_screen
+  [ -s "$run/data/floor.json" ] || "$py" "$tools/floorplan.py" "$run/data/jpm.dae" "$run/data/floor.json" 2>/dev/null || echo "船内の壁の線を作れないので、線なしで開く（./ib2 setup がまだ）"
+  "$tools/front.sh" close                              # 映像は監視画面の中に出る
+  setsid nice -n 10 python3 "$tools/monitor.py" "${how[@]}" >/dev/null 2>&1 & echo $! >"$screen"
+  echo "監視画面を開いた。窓を閉じるか ./ib2 stop で終わる"
+}
+
 stop() {
-  "$tools/stop.sh"; rm -f "$state"
+  close_screen; "$tools/stop.sh"; rm -f "$state"
   [ -z "$(running)" ] || ng "まだ動いている: $(running | tr '\n' ' ')。もう一度 ./ib2 stop"
   echo "止めた。窓を閉じる"
   pkill -f 'terminator .*rcjp-terminator-run\.conf'   # このコマンドで開いた窓だけ
@@ -135,6 +161,7 @@ case "${1:-}" in
   make) make_stages ;;
   start) shift; start "$@" ;;
   run) run_mission ;;
+  monitor) shift; monitor "$@" ;;
   stop) stop ;;
   clean) clean ;;
   ''|-h|--help|help) usage ;;
