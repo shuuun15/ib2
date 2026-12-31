@@ -16,7 +16,7 @@ import rospy
 from sensor_msgs.msg import Image
 
 from rcjp_mission import camera
-from rcjp_mission.camera import join_digits, number_crop, UNTRAINED, Yolo
+from rcjp_mission.camera import join_digits, number_crop, Yolo
 
 FPS, RATE = float(os.environ.get("FRONT_FPS", 6)), float(os.environ.get("FRONT_DETECT", 2))      # 映像と認識の、1秒あたりの上限
 URL, REOPEN = os.environ.get("FRONT_URL", ""), os.environ.get("FRONT_REOPEN", "")                # 枠に出すだけ
@@ -24,6 +24,8 @@ DATA = os.path.join(os.path.dirname(camera.__file__), "..", "..", "data")      #
 TOPIC = "/camera_main/image_raw"
 STALE = 3.0                                      # 画像や認識の結果が、この秒数より古ければ、止まったとみなす [s]
 COLORS = [(80, 160, 255), (80, 220, 80), (0, 220, 255), (0, 0, 255), (255, 160, 60), (255, 80, 220)]      # 種類ごとの色（BGR）
+# 種類の対応のさせ方。coke を番号だけ残していた版（UNTRAINED がある）と、名前で対応させる版の、どちらのイメージでも動くようにする
+KINDS = {"ignore": (camera.UNTRAINED,)} if hasattr(camera, "UNTRAINED") else {"names": camera.CLASSES[:camera.UNKNOWN]}
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
@@ -66,7 +68,7 @@ class Front:
         self.got.n += 1
 
     def look(self):
-        find = Yolo(os.path.join(DATA, "objects.onnx"), threads=1, ignore=(UNTRAINED,))
+        find = Yolo(os.path.join(DATA, "objects.onnx"), threads=1, **KINDS)
         digits = Yolo(os.path.join(DATA, "digits.onnx"), conf=0.4, threads=1)
         last = 0.0
         while True:

@@ -2,7 +2,8 @@
 # RoboCup@Space 2026 のシミュレータで、配置の作成から結果の確認までを行う。手順書は同じフォルダの README.md
 set -u
 run=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); tools=$run/tools; stages=$run/stages; results=$run/results; py=$run/.venv/bin/python
-# 公式のリポジトリ。指定がなければ、このフォルダの隣か、ホームの下を使う
+# 公式のリポジトリ。指定がなければ、setup に渡した場所、このフォルダの隣、ホームの下の順に探す
+saved=$(cat "$run/data/repo" 2>/dev/null); [ -d "$saved" ] && RCJP_REPO=${RCJP_REPO:-$saved}
 REPO=${RCJP_REPO:-$run/../int-ball2_simulator/rcjp_space_2026}; [ -d "$REPO" ] || REPO=${RCJP_REPO:-$HOME/int-ball2_simulator/rcjp_space_2026}
 [ -d "$REPO" ] && REPO=$(cd "$REPO" && pwd); export RCJP_REPO=$REPO
 state=${XDG_RUNTIME_DIR:-/tmp}/ib2run.state          # 起動した設定と、実行したかどうか（例: 3_1 ready）
@@ -23,10 +24,12 @@ U
 }
 ng() { echo "NG: $*" >&2; exit 1; }
 running() { docker ps --format '{{.Names}}' 2>/dev/null | grep -xE "$SIM|ib2_user|ib2_simulator"; }
+need_repo() { [ -d "$REPO" ] || ng "公式のリポジトリがない: $REPO。ある場所を1回だけ渡す: RCJP_REPO=<場所> ./ib2 setup"; }
 celsius() { local z; for z in /sys/class/thermal/thermal_zone*; do [ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] && echo $(($(cat "$z/temp") / 1000)) && return; done; echo '?'; }
 
 setup() {
   mkdir -p "$run/data" "$run/models"
+  [ -n "${RCJP_REPO:-}" ] && [ -d "$REPO" ] && echo "$REPO" >"$run/data/repo"      # 次からは指定しなくてよい
   if [ ! -x "$py" ]; then python3 -m venv "$run/.venv" || ng "Python の環境を作れない。sudo apt install python3-venv のあと、もう一度 ./ib2 setup"; fi
   "$run/.venv/bin/pip" install -q --disable-pip-version-check -r "$tools/requirements.txt" || ng "ライブラリを入れられない。ネットワークを確かめて、もう一度 ./ib2 setup"
   if [ ! -s "$run/data/jpm.dae" ]; then              # 船内モデルは、シミュレータのイメージから取り出す
@@ -43,7 +46,7 @@ check() {
   item "競技環境のイメージ" "docker image inspect $SIM:latest" "$ENV_DOC で作る"
   item "サンプルのイメージ" "docker image inspect ib2_user:0.1" "$ENV_DOC で作る"
   item "競技プログラムのイメージ（$IMAGE）" "docker image inspect $IMAGE" "$IMAGE_DOC で作る"
-  item "公式のリポジトリ" "[ -d '$REPO' ]" "$REPO に置くか、RCJP_REPO で場所を指定する"
+  item "公式のリポジトリ" "[ -d '$REPO' ]" "$REPO に置くか、ある場所を1回だけ渡す: RCJP_REPO=<場所> ./ib2 setup"
   item "画面" "[ -n '${DISPLAY:-}' ]" "この PC の画面のターミナルで打つ"
   item "terminator と tmux" "command -v terminator && command -v tmux" "sudo apt install terminator tmux"
   item "配置を作る Python" "'$py' -c 'import numpy, scipy, trimesh, yaml, collada, cv2'" "./ib2 setup"
@@ -58,6 +61,7 @@ check() {
 }
 
 make_stages() {
+  need_repo
   [ -x "$py" ] && [ -s "$run/data/jpm.dae" ] || ng "準備がまだ。先に ./ib2 setup"
   # 撮影できる位置の計算には、飛ばす版と同じ競技プログラムを使う。イメージから毎回取り出す
   local code=$run/data/code; rm -rf "$code"; mkdir -p "$code"
@@ -87,6 +91,7 @@ start() {
   [[ $id =~ ^([1-9][0-9]*)_([123])$ ]] || ng "設定の番号を付ける。例: ./ib2 start 3_1"
   local trial=${BASH_REMATCH[1]} stage=${BASH_REMATCH[2]}
   [ -z "$(running)" ] || ng "もう動いている（$(running | tr '\n' ' ')）。先に ./ib2 stop"
+  need_repo
   local add=()
   if [ "$trial" -le 2 ]; then [ -f "$REPO/score_manager/config/competition_$id.yaml" ] || ng "公式の配置 $id がない"
   else [ -f "$stages/competition_$id.yaml" ] || ng "配置 $id がない。先に ./ib2 make"; add=(EXTRA="$stages" MODELS="$run/models"); fi

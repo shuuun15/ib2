@@ -187,7 +187,7 @@ sudo apt install terminator tmux python3-venv python3-opencv python3-gi gir1.2-w
 cd ~/ib2-main/launch && ./ib2 setup
 ```
 
-`すべてそろっている` と出れば成功です。足りないものがあれば、`NG:` の行に用意のしかたが出ます。3-1 と違う場所に競技環境を置いたときは、`ib2` を使う前に `export RCJP_REPO=<置いた場所>` を実行します。
+`すべてそろっている` と出れば成功です。足りないものがあれば、`NG:` の行に用意のしかたが出ます。3-1 と違う場所に競技環境を置いたときは、`RCJP_REPO=<置いた場所> ./ib2 setup` と打ちます。場所は `data/repo` に残るので、次からは指定が要りません。
 
 ### 4-5. 未知の物体の3Dモデルを入れる（任意）
 

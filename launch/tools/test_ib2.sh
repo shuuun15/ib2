@@ -52,4 +52,17 @@ where() { out=$(env -u RCJP_REPO HOME="$T/home" "$T/run/ib2" check 2>&1); }
 rmdir "$T/home/int-ball2_simulator/rcjp_space_2026"; where; ok "隣のリポジトリを使う" 'grep -q "OK: 公式" <<<"$out"'
 rmdir "$T/int-ball2_simulator/rcjp_space_2026"; mkdir -p "$T/home/int-ball2_simulator/rcjp_space_2026"; where; ok "ホームの下のリポジトリを使う" 'grep -q "OK: 公式" <<<"$out"'
 rmdir "$T/home/int-ball2_simulator/rcjp_space_2026"; where; ok "どちらもなければ場所を示す" 'grep -q "NG: 公式.*$T/home/int-ball2_simulator" <<<"$out"'
+# --- 公式のリポジトリの場所 ---
+rm -f "$T/run/stages"/*.yaml; : >"$T/calls"
+out=$(RCJP_REPO=$T/none "$T/run/ib2" make 2>&1 </dev/null); code=$?; ok "リポジトリがない make" '[ $code = 1 ] && grep -q "NG: 公式のリポジトリがない.*$T/none.*ib2 setup" <<<"$out"'
+echo x >"$T/run/stages/competition_3_1.yaml"
+out=$(RCJP_REPO=$T/none "$T/run/ib2" start 3_1 2>&1 </dev/null); code=$?; ok "リポジトリがない start は、冷えるのを待つ前に止まる" '[ $code = 1 ] && grep -q "NG: 公式のリポジトリがない" <<<"$out" && [ ! -s "$T/calls" ]'
+printf '#!/bin/bash\nexit 0\n' >"$T/run/.venv/bin/pip"; chmod +x "$T/run/.venv/bin/pip"
+b setup; ok "setup に渡した場所を覚える" '[ "$(cat "$T/run/data/repo")" = "$T/repo" ]'
+where; ok "次からは指定がなくても、覚えた場所を使う" 'grep -q "OK: 公式" <<<"$out"'
+out=$(RCJP_REPO=$T/none "$T/run/ib2" setup 2>&1 </dev/null); ok "ない場所は覚えない" '[ "$(cat "$T/run/data/repo")" = "$T/repo" ]'
+# --- 左の枠の tmux ---
+name() { (cd "$1" && sed -n 's/^SERVER=/SERVER=/p' tools/pane.sh | (here=$PWD/tools; eval "$(cat)"; echo "$SERVER")); }
+mkdir -p "$T/other/tools"; cp "$src/tools/pane.sh" "$T/run/tools/"; cp "$src/tools/pane.sh" "$T/other/tools/"
+ok "フォルダごとに別の tmux を使う" '[ -n "$(name "$T/run")" ] && [ "$(name "$T/run")" = "$(name "$T/run")" ] && [ "$(name "$T/run")" != "$(name "$T/other")" ]'
 [ $bad = 0 ] && echo "すべて成功" || echo "失敗あり"; exit $bad

@@ -14,10 +14,11 @@ wait_node() { local i; for ((i = 0; i < ${2:-180}; i++)); do node_up "$1" && ret
 run() { docker exec -it "$C" bash -c "$1"; }
 title() { printf '\033]0;%s\007' "$1"; }
 here="$(cd "$(dirname "$0")" && pwd)"
+SERVER=ib2run-$(cksum <<<"$here" | cut -d " " -f 1)      # 別の場所に取得した ib2 の画面につながないように、フォルダごとに分ける
 # 左の枠は tmux にしておき、外からもコマンドを送れて、ログを画面で見られるようにする。使い方: attach <セッション> <ウィンドウ>
 # セッションは窓を閉じても残るので、次の起動ではつなぎ直すだけになる。枠ごとに分けるのは、同じセッションにつなぐと同じ画面が出るため
 attach() {
-  local T="tmux -u -L ib2run"
+  local T="tmux -u -L $SERVER"
   $T has-session -t "=$1" 2>/dev/null || $T -f "$here/tmux.conf" new-session -d -s "$1" -n "$2" -c "$here/.."
   $T list-windows -t "=$1" -F '#W' | grep -qx "$2" || $T new-window -d -t "=$1:" -n "$2" -c "$here/.."
   $T set -g status off            # 前から動いているサーバーは tmux.conf を読み直さないので、ここでも消す
