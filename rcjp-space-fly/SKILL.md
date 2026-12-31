@@ -10,7 +10,7 @@ description: RoboCup@Space（Int-Ball2）のシミュレータで競技の飛行
 作業には `ib2` コマンドを使います。シェルの変数は呼び出しをまたいで残らないので、使うコマンドの中で次の2つを定義します。
 
 ```bash
-L=~/ib2-launch/launch                      # ib2 コマンドのあるフォルダ
+L=~/ib2-main/launch                        # ib2 コマンドのあるフォルダ
 K=~/.claude/skills/rcjp-space-fly/scripts
 ```
 

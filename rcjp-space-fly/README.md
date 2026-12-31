@@ -21,4 +21,4 @@ RoboCup@Space 2026 の本番の配置は公開されません。このスキル 
 mkdir -p ~/.claude/skills && cp -r rcjp-space-fly ~/.claude/skills/
 ```
 
-Claude Code で `/rcjp-space-fly` と入力すると使えます。`SKILL.md` は、このリポジトリが `~/ib2-launch` にあるものとして書いています。別の場所に置いたときは、`SKILL.md` の `L=` の行を書き換えます。
+Claude Code で `/rcjp-space-fly` と入力すると使えます。`SKILL.md` は、このリポジトリが `~/ib2-main` にあるものとして書いています。別の場所に置いたときは、`SKILL.md` の `L=` の行を書き換えます。

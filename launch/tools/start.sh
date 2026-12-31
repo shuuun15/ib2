@@ -1,6 +1,6 @@
 #!/bin/bash
 # RoboCup@Space 2026 の競技環境を、サンプル（ユーザープログラム）を動かす手前まで起動する。
-# Docker が止まっていれば起動し、terminator の1つの窓を7つに分ける。左は上から飛行の経過・作業用・コンテナの中、右はカメラ（RTSP）・GSE・シミュレータ・採点。
+# Docker が止まっていれば起動し、terminator の1つの窓を7つに分ける。左は起動したあとに打つ枠（飛行の経過・作業用）、右は触らない枠（カメラ（RTSP）・GSE・シミュレータ・採点・コンテナの中）。
 # FRONT=0 を付けると、カメラの配信と映像の窓を始めない（枠は残る）
 # 環境変数: RCJP_REPO（リポジトリの場所。ib2 が渡す）, TEAM, TRIAL, STAGE（採点プログラムの引数）,
 #           COOL（起動を始める CPU の温度）, NO_TEMP=1（温度を読めない PC で、冷えるのを待たずに始める）
@@ -66,6 +66,13 @@ if node_up /gazebo && node_up /score_manager_node; then
 else
   CONF="${XDG_RUNTIME_DIR:-/tmp}/rcjp-terminator-run.conf"
   P="$(cd "$(dirname "$0")" && pwd)/pane.sh"
+  # 窓の大きさ。画面が小さい PC では、画面に収まるように縮める（上のバーなどの分を残す）
+  win_w=1900; win_h=1400; screen=$(xdpyinfo 2>/dev/null | sed -n 's/.*dimensions: *\([0-9]*\)x\([0-9]*\) .*/\1 \2/p') || true
+  if [ -n "$screen" ]; then
+    read -r sw sh <<<"$screen"
+    [ "$win_w" -le $((sw - 80)) ] || win_w=$((sw - 80)); [ "$win_h" -le $((sh - 100)) ] || win_h=$((sh - 100))
+  fi
+  # last_active_term は、開いた直後に入力できる枠（uuid が同じ「飛行の経過」）
   cat > "$CONF" <<CFG
 [global_config]
 [keybindings]
@@ -77,48 +84,39 @@ else
     [[[window0]]]
       type = Window
       parent = ""
-      size = 1900, 1400
+      size = $win_w, $win_h
       position = 0:40
+      last_active_term = 7c9e6679-7425-40de-944b-e07fc1f90ae7
+      last_active_window = True
     [[[hp]]]
       type = HPaned
       parent = window0
-      ratio = 0.5
+      ratio = 0.6
     [[[left]]]
       type = VPaned
       parent = hp
       order = 0
-      ratio = 0.5
+      ratio = 0.65
     [[[t_work]]]
       type = Terminal
       parent = left
       order = 0
       profile = default
       title = 飛行の経過
+      uuid = 7c9e6679-7425-40de-944b-e07fc1f90ae7
       command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P work
-    [[[left2]]]
-      type = VPaned
-      parent = left
-      order = 1
-      ratio = 0.54
     [[[t_sub]]]
       type = Terminal
-      parent = left2
-      order = 0
+      parent = left
+      order = 1
       profile = default
       title = 作業用
       command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P sub
-    [[[t_ros]]]
-      type = Terminal
-      parent = left2
-      order = 1
-      profile = default
-      title = コンテナの中
-      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P ros
     [[[right]]]
       type = VPaned
       parent = hp
       order = 1
-      ratio = 0.25
+      ratio = 0.2
     [[[t_front]]]
       type = Terminal
       parent = right
@@ -130,7 +128,7 @@ else
       type = VPaned
       parent = right
       order = 1
-      ratio = 0.33
+      ratio = 0.25
     [[[t_gse]]]
       type = Terminal
       parent = right2
@@ -142,7 +140,7 @@ else
       type = VPaned
       parent = right2
       order = 1
-      ratio = 0.5
+      ratio = 0.33
     [[[t_sim]]]
       type = Terminal
       parent = right3
@@ -150,13 +148,25 @@ else
       profile = default
       title = シミュレータ
       command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P sim
-    [[[t_score]]]
-      type = Terminal
+    [[[right4]]]
+      type = VPaned
       parent = right3
       order = 1
+      ratio = 0.5
+    [[[t_score]]]
+      type = Terminal
+      parent = right4
+      order = 0
       profile = default
       title = 採点
       command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P score
+    [[[t_ros]]]
+      type = Terminal
+      parent = right4
+      order = 1
+      profile = default
+      title = コンテナの中
+      command = env TEAM=$TEAM TRIAL=$TRIAL STAGE=$STAGE $P ros
 [plugins]
 CFG
   setsid terminator -u -g "$CONF" -l rcjp >/dev/null 2>&1 &
@@ -177,4 +187,4 @@ fi
 rosexec "rosservice call /gazebo/unpause_physics" >/dev/null
 echo "OK: シミュレーション開始（unpause）"
 python3 -I "$(dirname "$0")/raise_terminator.py" >/dev/null 2>&1 || true
-echo "完了: ここまでが『サンプルを動かす手前』。terminator の7ペインに、左は飛行の経過・作業用・コンテナの中、右はカメラ（RTSP）・GSE・シミュレータ・採点が出ている"
+echo "完了: ここまでが『サンプルを動かす手前』。terminator の7ペインに、左は飛行の経過・作業用、右はカメラ（RTSP）・GSE・シミュレータ・採点・コンテナの中が出ている"

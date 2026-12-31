@@ -162,8 +162,10 @@ cd ~/platform_works/platform_docker/sample_tests && docker build -t ib2_user:0.1
 ### 4-1. このリポジトリを取得する
 
 ```bash
-git clone https://github.com/shuuun15/ib2.git ~/ib2-launch
+git clone https://github.com/shuuun15/ib2.git ~/ib2-main
 ```
+
+このあとのコマンドは `~/ib2-main` に取得したものとして書いています。別の場所に取得したときは置き換えてください。
 
 ### 4-2. 必要なソフトを入れる
 
@@ -182,7 +184,7 @@ sudo apt install terminator tmux python3-venv python3-opencv python3-gi gir1.2-w
 ### 4-4. 配置を作る環境を用意する
 
 ```bash
-cd ~/ib2-launch/launch && ./ib2 setup
+cd ~/ib2-main/launch && ./ib2 setup
 ```
 
 `すべてそろっている` と出れば成功です。足りないものがあれば、`NG:` の行に用意のしかたが出ます。3-1 と違う場所に競技環境を置いたときは、`ib2` を使う前に `export RCJP_REPO=<置いた場所>` を実行します。
@@ -194,19 +196,19 @@ cd ~/ib2-launch/launch && ./ib2 setup
 カメラの3Dモデルは競技環境のリポジトリの履歴に残っているので、そこから取り出します。
 
 ```bash
-cd ~/ib2-launch/launch && mkdir -p models/Analog_Camera && for f in Camara_Analogica.obj Camara_Analogica.mtl AccesoriosDiffuse.png CuerpoDiffuse.png LensDiffuse.png model.sdf; do git -C ~/int-ball2_simulator/rcjp_space_2026 show 2dc8dba:score_manager/models/portable_objects/meshes/96-camara-analogica_byquuimey/$f > models/Analog_Camera/$f; done && sed -i 's#96-camara-analogica_byquuimey#Analog_Camera#' models/Analog_Camera/model.sdf
+cd ~/ib2-main/launch && mkdir -p models/Analog_Camera && for f in Camara_Analogica.obj Camara_Analogica.mtl AccesoriosDiffuse.png CuerpoDiffuse.png LensDiffuse.png model.sdf; do git -C ~/int-ball2_simulator/rcjp_space_2026 show 2dc8dba:score_manager/models/portable_objects/meshes/96-camara-analogica_byquuimey/$f > models/Analog_Camera/$f; done && sed -i 's#96-camara-analogica_byquuimey#Analog_Camera#' models/Analog_Camera/model.sdf
 ```
 
 懐中電灯は Google Scanned Objects の [HeavyDuty_Flashlight](https://app.gazebosim.org/GoogleResearch/fuel/models/HeavyDuty_Flashlight)（CC BY 4.0）を使います。
 
 ```bash
-cd ~/ib2-launch/launch && mkdir -p models/HeavyDuty_Flashlight && curl -fL -o /tmp/flashlight.zip https://fuel.gazebosim.org/1.0/GoogleResearch/models/HeavyDuty_Flashlight.zip && unzip -q /tmp/flashlight.zip -d models/HeavyDuty_Flashlight
+cd ~/ib2-main/launch && mkdir -p models/HeavyDuty_Flashlight && curl -fL -o /tmp/flashlight.zip https://fuel.gazebosim.org/1.0/GoogleResearch/models/HeavyDuty_Flashlight.zip && unzip -q /tmp/flashlight.zip -d models/HeavyDuty_Flashlight
 ```
 
 大きさと向きの設定は競技環境のノートPCのものを写します。
 
 ```bash
-cd ~/ib2-launch/launch && sed 's/Travel_Mate_P_series_Notebook/HeavyDuty_Flashlight/g' ~/int-ball2_simulator/rcjp_space_2026/score_manager/models/portable_objects/meshes/Travel_Mate_P_series_Notebook/model.sdf > models/HeavyDuty_Flashlight/model.sdf
+cd ~/ib2-main/launch && sed 's/Travel_Mate_P_series_Notebook/HeavyDuty_Flashlight/g' ~/int-ball2_simulator/rcjp_space_2026/score_manager/models/portable_objects/meshes/Travel_Mate_P_series_Notebook/model.sdf > models/HeavyDuty_Flashlight/model.sdf
 ```
 
 `./ib2 check` を実行し、`3Dモデル … がない` の行が出なければ成功です。
