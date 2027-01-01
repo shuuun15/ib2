@@ -61,10 +61,10 @@ if [ -n "${EXTRA:-}" ]; then for f in "$EXTRA"/*.yaml; do docker cp -q "$f" "$C:
 # MODELS=<フォルダ> を付けると、その中の可搬物の3Dモデルを、同じくコンテナの中にだけ足す
 if [ -n "${MODELS:-}" ]; then docker cp -q "$MODELS/." "$C:/home/nvidia/IB2/Int-Ball2_platform_simulator/src/rcjp_space_2026/score_manager/models/portable_objects/meshes/"; fi
 
+CONF="${XDG_RUNTIME_DIR:-/tmp}/rcjp-terminator-run.conf"
 if node_up /gazebo && node_up /score_manager_node; then
   echo "起動済み: 窓は開かない"
 else
-  CONF="${XDG_RUNTIME_DIR:-/tmp}/rcjp-terminator-run.conf"
   P="$(cd "$(dirname "$0")" && pwd)/pane.sh"
   # 窓の大きさ。画面が小さい PC では、画面に収まるように縮める（上のバーなどの分を残す）
   win_w=1900; win_h=1400; screen=$(xdpyinfo 2>/dev/null | sed -n 's/.*dimensions: *\([0-9]*\)x\([0-9]*\) .*/\1 \2/p') || true
@@ -186,5 +186,12 @@ if [ "${GUI:-0}" != 1 ]; then
 fi
 rosexec "rosservice call /gazebo/unpause_physics" >/dev/null
 echo "OK: シミュレーション開始（unpause）"
-python3 -I "$(dirname "$0")/raise_terminator.py" >/dev/null 2>&1 || true
+# 競技プログラムが動き出すまで、機体をドックの前に留める。留めないと、漂って壁に触れる
+docker cp -q "$(dirname "$0")/hold.py" "$C:/tmp/hold.py"
+docker exec "$C" pkill -f '[h]old\.py' || true          # 起動済みの環境で打ったとき、前のものを残さない。下と分けるのは、自分まで止めないため
+docker exec -d "$C" bash -c "$SRC; $SIM; python3 -u /tmp/hold.py 2>&1 | grep --line-buffered -vE 'TF_REPEATED_DATA|buffer_core|^\$' >/tmp/hold.log"      # TF の警告が毎秒千行ほど出るので除く
+held=; for _ in $(seq 90); do docker exec "$C" grep -q 留めた /tmp/hold.log 2>/dev/null && { held=1; break; }; sleep 1; done
+if [ -n "$held" ]; then echo "OK: 航法を入れ、機体をドックの前に留めた"
+else echo "注意: 機体を留められない。漂うので、早めに ./ib2 run を打つ（理由: $(docker exec "$C" tail -n 1 /tmp/hold.log 2>/dev/null)）"; fi
+python3 -I "$(dirname "$0")/raise_terminator.py" "$CONF" >/dev/null 2>&1 || true
 echo "完了: ここまでが『サンプルを動かす手前』。terminator の7ペインに、左は飛行の経過・作業用、右はカメラ（RTSP）・GSE・シミュレータ・採点・コンテナの中が出ている"

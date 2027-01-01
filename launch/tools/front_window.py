@@ -10,6 +10,10 @@ import time
 
 os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay"
 import cv2
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
 GONE, WAIT = 30, 600
 TITLE = "フロントカメラ（RTSP）"
@@ -33,20 +37,43 @@ def read(url):
 url = sys.argv[1]
 x, y, width = (int(v) for v in sys.argv[2:5]) if len(sys.argv) > 4 else (2600, 40, 1200)
 cv2.setNumThreads(1)
-threading.Thread(target=read, args=(url,), daemon=True).start()
-shown = None
-while time.time() - stamp < (WAIT if latest is None else GONE):
-    if latest is None:                           # 映像が来るまで、窓は開かない
-        time.sleep(0.2)
-        continue
+win, area, shown = Gtk.Window(title=TITLE), Gtk.DrawingArea(), None
+win.set_focus_on_map(False)                      # 開いたときに、打っている途中の端末から入力先を奪わない
+win.add(area)
+
+
+def draw(widget, cr):
+    """縦横の比を保って、窓いっぱいに描く。"""
     if shown is None:
-        cv2.namedWindow(TITLE, cv2.WINDOW_NORMAL | cv2.WINDOW_GUI_NORMAL)
-        cv2.resizeWindow(TITLE, width, width * latest.shape[0] // latest.shape[1])
-        cv2.moveWindow(TITLE, x, y)
-    if latest is not shown:
-        shown = latest
-        cv2.imshow(TITLE, shown)
-    cv2.waitKey(30)
-    if cv2.getWindowProperty(TITLE, cv2.WND_PROP_VISIBLE) < 1:
-        break
-os._exit(0)
+        return
+    h, w = shown.shape[:2]
+    aw, ah = widget.get_allocated_width(), widget.get_allocated_height()
+    k = min(aw / w, ah / h)
+    cr.translate((aw - w * k) / 2, (ah - h * k) / 2)
+    cr.scale(k, k)
+    pix = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(shown.tobytes()), GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
+    Gdk.cairo_set_source_pixbuf(cr, pix, 0, 0)
+    cr.paint()
+
+
+def update():
+    global shown, seen
+    if time.time() - stamp > (WAIT if latest is None else GONE):
+        os._exit(0)
+    if latest is not seen:
+        seen, first = latest, seen is None
+        shown = cv2.cvtColor(seen, cv2.COLOR_BGR2RGB)
+        if first:                                # 映像が来るまで、窓は開かない
+            win.set_default_size(width, width * shown.shape[0] // shown.shape[1])
+            win.move(x, y)
+            win.show_all()
+        area.queue_draw()
+    return True
+
+
+seen = None
+area.connect("draw", draw)
+win.connect("destroy", lambda _: os._exit(0))
+threading.Thread(target=read, args=(url,), daemon=True).start()
+GLib.timeout_add(30, update)
+Gtk.main()
